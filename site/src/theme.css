@@ -1,0 +1,150 @@
+/* ============================================================
+   jackpot.army — design tokens
+   Emotion: urgency + momentum. Gold on warm near-black.
+   All color in oklch; chroma clamped at lightness extremes;
+   neutrals tinted toward the brand hue (85° warm gold).
+   ============================================================ */
+
+:root {
+  /* --- neutrals: warm-tinted blacks → warm off-whites (hue 75–85) --- */
+  --ink-0: oklch(0.13 0.012 75);   /* page ground */
+  --ink-1: oklch(0.17 0.014 78);   /* raised surface */
+  --ink-2: oklch(0.22 0.016 80);   /* card / sheet */
+  --ink-3: oklch(0.29 0.018 82);   /* border, divider */
+  --ink-4: oklch(0.42 0.02 82);    /* muted text */
+  --ink-5: oklch(0.62 0.02 84);    /* secondary text */
+  --ink-6: oklch(0.83 0.015 86);   /* body text */
+  --ink-7: oklch(0.96 0.008 90);   /* headline text */
+
+  /* --- brand: jackpot gold (60-30-10: gold is the rare 10) --- */
+  --gold-dim: oklch(0.55 0.1 85);
+  --gold: oklch(0.8 0.16 85);
+  --gold-hot: oklch(0.87 0.17 90);
+  --gold-ghost: oklch(0.8 0.16 85 / 0.12);
+  --gold-line: oklch(0.8 0.16 85 / 0.35);
+
+  /* --- semantics, same space --- */
+  --live: oklch(0.78 0.17 150);      /* earning-now green */
+  --live-ghost: oklch(0.78 0.17 150 / 0.12);
+  --hot: oklch(0.66 0.21 25);        /* expiring red */
+  --hot-ghost: oklch(0.66 0.21 25 / 0.14);
+  --warn: oklch(0.78 0.15 70);
+  --danger: oklch(0.6 0.22 28);
+
+  /* --- type --- */
+  --font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, sans-serif;
+  --font-num: "JetBrains Mono", ui-monospace, monospace;
+
+  /* modular scale ~1.25, mobile base 15px */
+  --text-xs: 0.72rem;
+  --text-sm: 0.83rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.56rem;
+  --text-2xl: 1.95rem;
+  --text-3xl: 2.44rem;
+
+  /* --- space (4px base) --- */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+
+  /* --- motion --- */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-fast: 120ms;
+  --dur-med: 220ms;
+  --dur-slow: 420ms;
+
+  --tapmin: 44px; /* minimum touch target */
+
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: 15px;
+}
+
+@media (min-width: 900px) {
+  html {
+    font-size: 16px;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--ink-0);
+  color: var(--ink-6);
+  font-family: var(--font-body);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100dvh;
+}
+
+h1, h2, h3 {
+  font-family: var(--font-display);
+  color: var(--ink-7);
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+  margin: 0;
+}
+
+/* every figure in the product is tabular mono */
+.num {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+  border: none;
+  background: none;
+  color: inherit;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+input {
+  font-family: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: var(--gold-ghost);
+  color: var(--gold-hot);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

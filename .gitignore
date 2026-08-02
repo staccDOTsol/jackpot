@@ -1,0 +1,22 @@
+# Foundry
+cache/
+out/
+broadcast/*/dry-run/
+# keep broadcast/*/run-latest.json optional — ignore all broadcast for cleanliness
+broadcast/
+
+# Node
+node_modules/
+site/dist/
+site/node_modules/
+dist/
+.vercel
+.env
+.env.*
+!.env.example
+
+# OS / IDE
+.DS_Store
+*.swp
+.idea/
+.vscode/

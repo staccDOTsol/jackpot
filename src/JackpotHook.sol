@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
+import {BalanceDelta, BalanceDeltaLibrary} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {BeforeSwapDelta} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
+import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
+import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {IBurnRouter} from "./interfaces/IBurnRouter.sol";
+import {IBurnableERC20} from "./interfaces/IBurnableERC20.sol";
+import {PoolCreatorFactory} from "./PoolCreatorFactory.sol";
+
+/// @notice Two independent cross-pool games per currency: largest swap and largest v4 donation.
+/// @dev Pools must use a zero LP fee. The hook charges its own fee on the
+///      unspecified side of each swap and applies the creator/protocol/game waterfall.
+contract JackpotHook is IHooks {
+    using BalanceDeltaLibrary for BalanceDelta;
+    using CurrencyLibrary for Currency;
+    using SafeCast for uint256;
+
+    uint24 public constant FEE_DENOMINATOR = 1_000_000;
+    uint256 public constant SHARE_DENOMINATOR = 100;
+    uint256 public constant CREATOR_SHARE = 20;
+    uint256 public constant PROTOCOL_SHARE = 10;
+    uint256 public constant HOOK_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_DONATE_FLAG
+        | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG;
+
+    struct MiniGame {
+        uint64 round;
+        uint64 deadline;
+        uint256 unassigned;
+        address leader;
+        uint256 highScore;
+    }
+
+    IPoolManager public immutable poolManager;
+    uint24 public immutable hookFee;
+    uint64 public immutable roundDuration;
+    address public immutable burnToken;
+    IBurnRouter public immutable burnRouter;
+    address public immutable burnOperator;
+    PoolCreatorFactory public immutable poolCreatorFactory;
+
+    mapping(PoolId poolId => address creator) public pendingPoolCreators;
+    mapping(PoolId poolId => address creator) public poolCreators;
+    mapping(address currency => MiniGame) public swapGames;
+    mapping(address currency => MiniGame) public donationGames;
+    mapping(address currency => address receiver) public swapReceivers;
+    mapping(address currency => address receiver) public donationReceivers;
+    mapping(address currency => mapping(uint64 round => mapping(address player => uint256 amount))) public largestSwaps;
+    mapping(address currency => mapping(uint64 round => mapping(address player => uint256 amount))) public
+        largestDonations;
+    mapping(address currency => uint256 amount) public protocolFees;
+
+    error OnlyPoolManager();
+    error InvalidHookAddress();
+    error InvalidFee();
+    error InvalidDuration();
+    error InvalidBurnConfiguration();
+    error PoolMustHaveZeroLPFee();
+    error InvalidPoolHook();
+    error PoolCreatorNotRegistered();
+    error PoolCreatorAlreadyFinalized();
+    error OnlyCreatorFactory();
+    error UnknownPoolCreator();
+    error InvalidRecipient();
+    error InvalidHookData();
+    error OnlyOperator();
+    error InvalidBurnAmount();
+    error InsufficientBurnOutput();
+    error BurnRouterOutputMismatch();
+    error BurnBalanceMismatch();
+    error BurnSupplyMismatch();
+    error CreditTransferFailed();
+    error RoundActive();
+
+    event PoolCreatorProposed(PoolId indexed poolId, address indexed creator);
+    event PoolCreatorRegistered(PoolId indexed poolId, address indexed creator);
+    event FeeCollected(
+        address indexed currency,
+        address indexed player,
+        address indexed creator,
+        uint256 amount,
+        uint256 creatorShare,
+        uint256 protocolShare,
+        uint256 swapShare,
+        uint256 donationShare
+    );
+    event SwapLeaderChanged(
+        address indexed currency, uint64 indexed round, address indexed player, uint256 score, uint64 deadline
+    );
+    event DonationScored(address indexed currency, uint64 indexed round, address indexed player, uint256 amount);
+    event DonationLeaderChanged(
+        address indexed currency, uint64 indexed round, address indexed player, uint256 score, uint64 deadline
+    );
+    event SwapReceiverChanged(
+        address indexed currency, uint64 indexed round, address indexed receiver, uint256 bootstrapCredit
+    );
+    event DonationReceiverChanged(
+        address indexed currency, uint64 indexed round, address indexed receiver, uint256 bootstrapCredit
+    );
+    event ProtocolFeesBurned(address indexed inputCurrency, uint256 amountIn, uint256 burnAmount);
+
+    constructor(
+        IPoolManager manager_,
+        uint24 hookFee_,
+        uint64 roundDuration_,
+        address burnToken_,
+        IBurnRouter burnRouter_,
+        address burnOperator_
+    ) {
+        if (address(manager_) == address(0)) revert OnlyPoolManager();
+        // A 100% fee can equal abs(type(int128).min), which cannot be returned as a positive int128 hook delta.
+        if (hookFee_ == 0 || hookFee_ >= FEE_DENOMINATOR) revert InvalidFee();
+        if (roundDuration_ == 0) revert InvalidDuration();
+        if (burnToken_ == address(0) || address(burnRouter_) == address(0) || burnOperator_ == address(0)) {
+            revert InvalidBurnConfiguration();
+        }
+        if (uint160(address(this)) & Hooks.ALL_HOOK_MASK != HOOK_FLAGS) revert InvalidHookAddress();
+        poolManager = manager_;
+        hookFee = hookFee_;
+        roundDuration = roundDuration_;
+        burnToken = burnToken_;
+        burnRouter = burnRouter_;
+        burnOperator = burnOperator_;
+        poolCreatorFactory = new PoolCreatorFactory(manager_, address(this));
+    }
+
+    modifier onlyPoolManager() {
+        if (msg.sender != address(poolManager)) revert OnlyPoolManager();
+        _;
+    }
+
+    /// @notice Prepares creator state for an atomic initialization by this hook's immutable factory.
+    function preparePoolCreator(PoolKey calldata key, address creator) external {
+        if (msg.sender != address(poolCreatorFactory)) revert OnlyCreatorFactory();
+        if (address(key.hooks) != address(this)) revert InvalidPoolHook();
+        if (key.fee != 0) revert PoolMustHaveZeroLPFee();
+        if (creator == address(0)) revert InvalidRecipient();
+        PoolId poolId = key.toId();
+        if (poolCreators[poolId] != address(0) || pendingPoolCreators[poolId] != address(0)) {
+            revert PoolCreatorAlreadyFinalized();
+        }
+        pendingPoolCreators[poolId] = creator;
+        emit PoolCreatorProposed(poolId, creator);
+    }
+
+    function beforeInitialize(address, PoolKey calldata key, uint160) external onlyPoolManager returns (bytes4) {
+        if (address(key.hooks) != address(this)) revert InvalidPoolHook();
+        if (key.fee != 0) revert PoolMustHaveZeroLPFee();
+        PoolId poolId = key.toId();
+        address creator = pendingPoolCreators[poolId];
+        if (creator == address(0)) revert PoolCreatorNotRegistered();
+        poolCreators[poolId] = creator;
+        delete pendingPoolCreators[poolId];
+        emit PoolCreatorRegistered(poolId, creator);
+        return IHooks.beforeInitialize.selector;
+    }
+
+    function afterSwap(
+        address sender,
+        PoolKey calldata key,
+        IPoolManager.SwapParams calldata params,
+        BalanceDelta delta,
+        bytes calldata hookData
+    ) external onlyPoolManager returns (bytes4, int128) {
+        address player = _player(sender, hookData);
+        uint256 amount0 = _abs(delta.amount0());
+        uint256 amount1 = _abs(delta.amount1());
+
+        _scoreSwap(Currency.unwrap(key.currency0), player, amount0);
+        _scoreSwap(Currency.unwrap(key.currency1), player, amount1);
+
+        uint256 feeAmount = _collectSwapFee(key, params, amount0, amount1, player);
+        return (IHooks.afterSwap.selector, feeAmount.toInt128());
+    }
+
+    function _collectSwapFee(
+        PoolKey calldata key,
+        IPoolManager.SwapParams calldata params,
+        uint256 amount0,
+        uint256 amount1,
+        address player
+    ) internal returns (uint256 feeAmount) {
+        bool specifiedIs0 = params.zeroForOne == (params.amountSpecified < 0);
+        Currency feeCurrency = specifiedIs0 ? key.currency1 : key.currency0;
+        uint256 unspecifiedAmount = specifiedIs0 ? amount1 : amount0;
+        feeAmount = unspecifiedAmount * hookFee / FEE_DENOMINATOR;
+        if (feeAmount == 0) return 0;
+
+        address creator = poolCreators[key.toId()];
+        if (creator == address(0)) revert UnknownPoolCreator();
+        _allocateSwapFee(feeCurrency, player, creator, feeAmount);
+    }
+
+    function _allocateSwapFee(Currency feeCurrency, address player, address creator, uint256 feeAmount) internal {
+        address currency = Currency.unwrap(feeCurrency);
+        uint256 creatorAmount = feeAmount * CREATOR_SHARE / SHARE_DENOMINATOR;
+        uint256 protocolAmount = feeAmount * PROTOCOL_SHARE / SHARE_DENOMINATOR;
+        uint256 gameAmount = feeAmount - creatorAmount - protocolAmount;
+        uint256 swapAmount = gameAmount / 2;
+        uint256 donationAmount = gameAmount - swapAmount;
+
+        protocolFees[currency] += protocolAmount;
+
+        MiniGame storage swapGame = _prepareSwap(currency);
+        MiniGame storage donationGame = _prepareDonation(currency);
+        _creditReceiver(feeCurrency, creator, creatorAmount);
+        _creditGame(feeCurrency, swapGame, swapReceivers[currency], swapAmount);
+        _creditGame(feeCurrency, donationGame, donationReceivers[currency], donationAmount);
+        poolManager.take(feeCurrency, address(this), protocolAmount);
+        emit FeeCollected(
+            currency, player, creator, feeAmount, creatorAmount, protocolAmount, swapAmount, donationAmount
+        );
+    }
+
+    /// @notice Scores a native v4 donation after PoolManager distributes it to in-range LPs.
+    function afterDonate(
+        address sender,
+        PoolKey calldata key,
+        uint256 amount0,
+        uint256 amount1,
+        bytes calldata hookData
+    ) external onlyPoolManager returns (bytes4) {
+        address player = _player(sender, hookData);
+        _scoreDonation(Currency.unwrap(key.currency0), player, amount0);
+        _scoreDonation(Currency.unwrap(key.currency1), player, amount1);
+        return IHooks.afterDonate.selector;
+    }
+
+    function settleSwap(address currency) external {
+        MiniGame storage game = swapGames[currency];
+        if (game.deadline == 0 || block.timestamp < game.deadline) revert RoundActive();
+        _settleSwap(currency, game);
+    }
+
+    function settleDonation(address currency) external {
+        MiniGame storage game = donationGames[currency];
+        if (game.deadline == 0 || block.timestamp < game.deadline) revert RoundActive();
+        _settleDonation(currency, game);
+    }
+
+    /// @notice Converts reserved protocol fees into the project token and destroys them through `burn(uint256)`.
+    /// @dev Restricted because the operator supplies route and slippage data.
+    function burnProtocolFees(address inputCurrency, uint256 amount, uint256 minAmountOut, bytes calldata routeData)
+        external
+        returns (uint256 burnAmount)
+    {
+        if (msg.sender != burnOperator) revert OnlyOperator();
+        uint256 available = protocolFees[inputCurrency];
+        if (amount == 0) amount = available;
+        if (amount == 0 || amount > available) revert InvalidBurnAmount();
+        protocolFees[inputCurrency] = available - amount;
+
+        if (inputCurrency == burnToken) {
+            if (amount < minAmountOut) revert InsufficientBurnOutput();
+            burnAmount = amount;
+        } else {
+            Currency input = Currency.wrap(inputCurrency);
+            Currency output = Currency.wrap(burnToken);
+            uint256 balanceBefore = output.balanceOfSelf();
+            if (!input.isAddressZero()) input.transfer(address(burnRouter), amount);
+            uint256 reported = burnRouter.swapToBurnToken{value: input.isAddressZero() ? amount : 0}(
+                inputCurrency, burnToken, amount, minAmountOut, routeData, address(this)
+            );
+            burnAmount = output.balanceOfSelf() - balanceBefore;
+            if (burnAmount < minAmountOut) revert InsufficientBurnOutput();
+            if (reported != burnAmount) revert BurnRouterOutputMismatch();
+        }
+
+        Currency token = Currency.wrap(burnToken);
+        IBurnableERC20 burnable = IBurnableERC20(burnToken);
+        uint256 balanceBeforeBurn = token.balanceOfSelf();
+        uint256 supplyBeforeBurn = burnable.totalSupply();
+        burnable.burn(burnAmount);
+        uint256 balanceAfterBurn = token.balanceOfSelf();
+        uint256 supplyAfterBurn = burnable.totalSupply();
+        if (balanceAfterBurn > balanceBeforeBurn || balanceBeforeBurn - balanceAfterBurn != burnAmount) {
+            revert BurnBalanceMismatch();
+        }
+        if (supplyAfterBurn > supplyBeforeBurn || supplyBeforeBurn - supplyAfterBurn != burnAmount) {
+            revert BurnSupplyMismatch();
+        }
+        emit ProtocolFeesBurned(inputCurrency, amount, burnAmount);
+    }
+
+    function _scoreSwap(address currency, address player, uint256 amount) internal {
+        if (amount == 0) return;
+        MiniGame storage game = _prepareSwap(currency);
+        if (amount > largestSwaps[currency][game.round][player]) {
+            largestSwaps[currency][game.round][player] = amount;
+        }
+        if (amount > game.highScore) {
+            game.highScore = amount;
+            game.leader = player;
+            game.deadline = uint64(block.timestamp) + roundDuration;
+            emit SwapLeaderChanged(currency, game.round, player, amount, game.deadline);
+        }
+    }
+
+    function _scoreDonation(address currency, address player, uint256 amount) internal {
+        if (amount == 0) return;
+        MiniGame storage game = _prepareDonation(currency);
+        if (amount > largestDonations[currency][game.round][player]) {
+            largestDonations[currency][game.round][player] = amount;
+        }
+        emit DonationScored(currency, game.round, player, amount);
+        if (amount > game.highScore) {
+            game.highScore = amount;
+            game.leader = player;
+            game.deadline = uint64(block.timestamp) + roundDuration;
+            emit DonationLeaderChanged(currency, game.round, player, amount, game.deadline);
+        }
+    }
+
+    function _prepareSwap(address currency) internal returns (MiniGame storage game) {
+        game = swapGames[currency];
+        if (game.round == 0) game.round = 1;
+        if (game.deadline != 0 && block.timestamp >= game.deadline) _settleSwap(currency, game);
+    }
+
+    function _prepareDonation(address currency) internal returns (MiniGame storage game) {
+        game = donationGames[currency];
+        if (game.round == 0) game.round = 1;
+        if (game.deadline != 0 && block.timestamp >= game.deadline) _settleDonation(currency, game);
+    }
+
+    function _settleSwap(address currency, MiniGame storage game) internal {
+        uint64 oldRound = game.round;
+        address winner = game.leader;
+        uint256 bootstrapCredit = game.unassigned;
+        swapReceivers[currency] = winner;
+        game.round = oldRound + 1;
+        game.deadline = 0;
+        game.unassigned = 0;
+        game.leader = address(0);
+        game.highScore = 0;
+        if (bootstrapCredit != 0 && !poolManager.transfer(winner, Currency.wrap(currency).toId(), bootstrapCredit)) {
+            revert CreditTransferFailed();
+        }
+        emit SwapReceiverChanged(currency, oldRound, winner, bootstrapCredit);
+    }
+
+    function _settleDonation(address currency, MiniGame storage game) internal {
+        uint64 oldRound = game.round;
+        address winner = game.leader;
+        uint256 bootstrapCredit = game.unassigned;
+        donationReceivers[currency] = winner;
+        game.round = oldRound + 1;
+        game.deadline = 0;
+        game.unassigned = 0;
+        game.leader = address(0);
+        game.highScore = 0;
+        if (bootstrapCredit != 0 && !poolManager.transfer(winner, Currency.wrap(currency).toId(), bootstrapCredit)) {
+            revert CreditTransferFailed();
+        }
+        emit DonationReceiverChanged(currency, oldRound, winner, bootstrapCredit);
+    }
+
+    function _creditGame(Currency currency, MiniGame storage game, address receiver, uint256 amount) internal {
+        if (receiver == address(0)) {
+            receiver = address(this);
+            game.unassigned += amount;
+        }
+        _creditReceiver(currency, receiver, amount);
+    }
+
+    function _creditReceiver(Currency currency, address receiver, uint256 amount) internal {
+        if (amount != 0) poolManager.mint(receiver, currency.toId(), amount);
+    }
+
+    function _player(address sender, bytes calldata hookData) internal pure returns (address player) {
+        if (hookData.length == 0) player = sender;
+        else if (hookData.length == 20) player = address(bytes20(hookData));
+        else if (hookData.length == 32) player = abi.decode(hookData, (address));
+        else revert InvalidHookData();
+        if (player == address(0)) revert InvalidRecipient();
+    }
+
+    function _abs(int128 value) internal pure returns (uint256) {
+        int256 wide = int256(value);
+        return uint256(wide < 0 ? -wide : wide);
+    }
+
+    receive() external payable {}
+
+    function afterInitialize(address, PoolKey calldata, uint160, int24) external pure returns (bytes4) {
+        revert();
+    }
+
+    function beforeAddLiquidity(address, PoolKey calldata, IPoolManager.ModifyLiquidityParams calldata, bytes calldata)
+        external
+        pure
+        returns (bytes4)
+    {
+        revert();
+    }
+
+    function afterAddLiquidity(
+        address,
+        PoolKey calldata,
+        IPoolManager.ModifyLiquidityParams calldata,
+        BalanceDelta,
+        BalanceDelta,
+        bytes calldata
+    ) external pure returns (bytes4, BalanceDelta) {
+        revert();
+    }
+
+    function beforeRemoveLiquidity(
+        address,
+        PoolKey calldata,
+        IPoolManager.ModifyLiquidityParams calldata,
+        bytes calldata
+    ) external pure returns (bytes4) {
+        revert();
+    }
+
+    function afterRemoveLiquidity(
+        address,
+        PoolKey calldata,
+        IPoolManager.ModifyLiquidityParams calldata,
+        BalanceDelta,
+        BalanceDelta,
+        bytes calldata
+    ) external pure returns (bytes4, BalanceDelta) {
+        revert();
+    }
+
+    function beforeSwap(address, PoolKey calldata, IPoolManager.SwapParams calldata, bytes calldata)
+        external
+        pure
+        returns (bytes4, BeforeSwapDelta, uint24)
+    {
+        revert();
+    }
+
+    function beforeDonate(address, PoolKey calldata, uint256, uint256, bytes calldata) external pure returns (bytes4) {
+        revert();
+    }
+}
