@@ -16,19 +16,25 @@ export const FACTORY: Address = "0x78D9FC172b5937b5236519Fc08A544a0552Ed711";
 export const BURN_ROUTER: Address = "0x70589a03af838D33ED26e87A14D85Be6DF1a3fD0";
 export const POOL_MANAGER: Address = "0x8366a39CC670B4001A1121B8F6A443A643e40951";
 export const BURN_TOKEN: Address = "0x7211e60E1496B6b35df0C1F00327cB153862Cafe";
-/* play routers — CREATE2 salt(0), deterministic (script/DeployPlayRouters.s.sol) */
 export const SWAP_ROUTER: Address = "0x1EeFD34222db4d85b660c6C876526337BE293160";
 export const DONATE_ROUTER: Address = "0x3658f352D2822c11EAb921A62DFdf4EFf0D94478";
 export const FLASH_ROUTER: Address = "0x39718fe6340b8531b955847C4585a42ec8545B1D";
-/* one-tx launchpad — CREATE2 salt(0), deterministic (script/DeployOneTxLauncher.s.sol).
-   Address is fixed before broadcast; UI works once the contract is deployed there. */
 export const ONE_TX_LAUNCHER: Address = "0xa4e1B1Cee2a80F13c2745280ceFE3605a5AC0Ec3";
 export const DEPLOY_BLOCK = 10055312n;
-export const HOOK_FEE_PPM = 10_000; // read from hookFee(): 1%
+export const HOOK_FEE_PPM = 10_000;
 export const ROUND_DURATION_S = 3600;
 
-/** RH public RPC rejects eth_getLogs when a single query matches >10k logs. */
-const LOG_BLOCK_CHUNK = 4_000n;
+/** Seed pool ETH/JACKPOT — always show even if log scan is thin. */
+const SEED_POOL_ID = "0x3a423e7d8e910ed762b89c7a58d2b23ed3037358185f8aedd9ed8a0c463fbea8" as const;
+
+/** Parallel eth_getLogs workers when we must chunk. */
+const LOG_CONCURRENCY = 12;
+/** Start big — sparse hook events usually fit one query; only split on 10k limit. */
+const LOG_BLOCK_CHUNK = 250_000n;
+/** Fee volume: last ~3 days of RH blocks (~2s/block → ~130k/day). */
+const FEE_LOOKBACK_BLOCKS = 400_000n;
+const CACHE_KEY = "jackpot.board.v2";
+const CACHE_TTL_MS = 60_000;
 
 export const robinhood = defineChain({
   id: 4663,
@@ -37,7 +43,10 @@ export const robinhood = defineChain({
   rpcUrls: { default: { http: ["https://rpc.mainnet.chain.robinhood.com/"] } },
 });
 
-export const client = createPublicClient({ chain: robinhood, transport: http() });
+export const client = createPublicClient({
+  chain: robinhood,
+  transport: http(undefined, { batch: true, retryCount: 2 }),
+});
 
 const hookAbi = parseAbi([
   "function swapGames(address) view returns (uint64 round, uint64 deadline, uint256 unassigned, address leader, uint256 highScore)",
@@ -69,57 +78,96 @@ interface TokenMeta {
 const tokenCache = new Map<string, TokenMeta>();
 
 function isLogLimitError(e: unknown): boolean {
-  const msg = String((e as { shortMessage?: string; message?: string })?.shortMessage
-    ?? (e as { message?: string })?.message
-    ?? e);
-  return /exceeds limit of 10000|query returned more than|log response size exceeded|range is too large/i.test(msg);
+  const msg = String(
+    (e as { shortMessage?: string; message?: string })?.shortMessage
+      ?? (e as { message?: string })?.message
+      ?? e,
+  );
+  return /exceeds limit of 10000|query returned more than|log response size exceeded|range is too large/i.test(
+    msg,
+  );
+}
+
+async function mapPool<T, R>(items: T[], concurrency: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i], i);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+  return out;
 }
 
 /**
- * eth_getLogs in block chunks so RH RPC never returns >10k matches in one call.
- * Shrinks the window on limit errors.
+ * Prefer a single eth_getLogs (fast). Only on 10k-limit errors: parallel block chunks.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function getLogsChunked(params: {
+async function getLogsSmart(params: {
   address: Address | Address[];
   event: AbiEvent;
   fromBlock: bigint;
-  toBlock?: bigint;
+  toBlock: bigint;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   args?: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 }): Promise<any[]> {
-  const latest = params.toBlock ?? (await client.getBlockNumber());
-  let from = params.fromBlock;
-  if (from > latest) return [];
+  const { fromBlock, toBlock } = params;
+  if (fromBlock > toBlock) return [];
+
+  try {
+    return await client.getLogs({
+      address: params.address,
+      event: params.event,
+      args: params.args,
+      fromBlock,
+      toBlock,
+    });
+  } catch (e) {
+    if (!isLogLimitError(e)) throw e;
+  }
+
+  // Build ranges then fetch in parallel batches
+  const ranges: { from: bigint; to: bigint }[] = [];
+  let step = LOG_BLOCK_CHUNK;
+  let cursor = fromBlock;
+  while (cursor <= toBlock) {
+    const to = cursor + step - 1n > toBlock ? toBlock : cursor + step - 1n;
+    ranges.push({ from: cursor, to });
+    cursor = to + 1n;
+  }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const out: any[] = [];
-  let step = LOG_BLOCK_CHUNK;
-
-  while (from <= latest) {
-    const to = from + step - 1n > latest ? latest : from + step - 1n;
-    try {
-      const chunk = await client.getLogs({
-        address: params.address,
-        event: params.event,
-        args: params.args,
-        fromBlock: from,
-        toBlock: to,
-      });
-      out.push(...chunk);
-      from = to + 1n;
-      if (step < LOG_BLOCK_CHUNK) step = step * 2n > LOG_BLOCK_CHUNK ? LOG_BLOCK_CHUNK : step * 2n;
-    } catch (e) {
-      if (isLogLimitError(e) && step > 64n) {
-        step = step / 2n;
-        if (step < 64n) step = 64n;
-        continue;
+  const parts = await mapPool(ranges, LOG_CONCURRENCY, async ({ from, to }) => {
+    let s = to - from + 1n;
+    for (;;) {
+      try {
+        return await client.getLogs({
+          address: params.address,
+          event: params.event,
+          args: params.args,
+          fromBlock: from,
+          toBlock: from + s - 1n > to ? to : from + s - 1n,
+        });
+      } catch (e) {
+        if (isLogLimitError(e) && s > 1_000n) {
+          // split this range recursively via smaller sequential halves
+          const mid = from + (to - from) / 2n;
+          const [a, b] = await Promise.all([
+            getLogsSmart({ ...params, fromBlock: from, toBlock: mid }),
+            getLogsSmart({ ...params, fromBlock: mid + 1n, toBlock: to }),
+          ]);
+          return [...a, ...b];
+        }
+        throw e;
       }
-      throw e;
     }
-  }
-  return out;
+  });
+
+  return parts.flat();
 }
 
 async function tokenMeta(addr: Address): Promise<TokenMeta> {
@@ -153,16 +201,59 @@ function toGame(
   };
 }
 
+interface RawPool {
+  counter: Address;
+  poolId: string;
+  currency0: Address;
+  currency1: Address;
+  tickSpacing: number;
+}
+
+function loadCache(): BoardSnapshot | null {
+  try {
+    const raw = sessionStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const { at, snap } = JSON.parse(raw) as { at: number; snap: BoardSnapshot };
+    if (Date.now() - at > CACHE_TTL_MS) return null;
+    return snap;
+  } catch {
+    return null;
+  }
+}
+
+function saveCache(snap: BoardSnapshot) {
+  try {
+    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), snap }));
+  } catch {
+    /* ignore quota */
+  }
+}
+
 /**
- * Discover JACKPOT pools via hook PoolCreatorRegistered (narrow), then resolve
- * each poolId with a filtered PoolManager Initialize (1 log each). Avoids scanning
- * every Initialize on RH (hits 10k log limit).
+ * Fast board load:
+ * 1) session cache (60s)
+ * 2) one getLogs for PoolCreatorRegistered (sparse; rarely needs chunking)
+ * 3) parallel Initialize-by-id (indexed)
+ * 4) recent FeeCollected only (not full history)
+ * 5) multicall-ish parallel game reads
  */
 export async function fetchSnapshot(): Promise<BoardSnapshot> {
+  const cached = typeof sessionStorage !== "undefined" ? loadCache() : null;
+  if (cached) {
+    // refresh in background
+    void fetchSnapshotFresh().then(saveCache).catch(() => {});
+    return cached;
+  }
+  const snap = await fetchSnapshotFresh();
+  if (typeof sessionStorage !== "undefined") saveCache(snap);
+  return snap;
+}
+
+async function fetchSnapshotFresh(): Promise<BoardSnapshot> {
   const now = Date.now();
   const latest = await client.getBlockNumber();
 
-  const registered = await getLogsChunked({
+  const registered = await getLogsSmart({
     address: HOOK,
     event: poolCreatorRegisteredEvent,
     fromBlock: DEPLOY_BLOCK,
@@ -171,50 +262,56 @@ export async function fetchSnapshot(): Promise<BoardSnapshot> {
 
   const poolIds = [
     ...new Set(
-      registered
-        .map((l) => l.args?.poolId as `0x${string}` | undefined)
-        .filter((id): id is `0x${string}` => typeof id === "string" && id.length === 66),
+      [
+        ...registered
+          .map((l) => l.args?.poolId as `0x${string}` | undefined)
+          .filter((id): id is `0x${string}` => typeof id === "string" && id.length === 66),
+        SEED_POOL_ID,
+      ],
     ),
   ];
 
-  // Resolve pool keys — id is indexed so each query is tiny even over full range
-  const initResults = await Promise.all(
-    poolIds.map(async (poolId) => {
-      try {
-        const logs = await client.getLogs({
-          address: POOL_MANAGER,
-          event: initializeEvent,
-          args: { id: poolId },
-          fromBlock: DEPLOY_BLOCK,
-          toBlock: latest,
-        });
-        return logs[0] ?? null;
-      } catch (e) {
-        if (!isLogLimitError(e)) throw e;
-        const logs = await getLogsChunked({
-          address: POOL_MANAGER,
-          event: initializeEvent,
-          fromBlock: DEPLOY_BLOCK,
-          toBlock: latest,
-          args: { id: poolId },
-        });
-        return logs[0] ?? null;
-      }
-    }),
-  );
+  // Parallel resolve pool keys (id is indexed → usually 1 log, full range OK)
+  const initResults = await mapPool(poolIds, LOG_CONCURRENCY, async (poolId) => {
+    try {
+      const logs = await client.getLogs({
+        address: POOL_MANAGER,
+        event: initializeEvent,
+        args: { id: poolId },
+        fromBlock: DEPLOY_BLOCK,
+        toBlock: latest,
+      });
+      return logs[0] ?? null;
+    } catch (e) {
+      if (!isLogLimitError(e)) throw e;
+      const logs = await getLogsSmart({
+        address: POOL_MANAGER,
+        event: initializeEvent,
+        fromBlock: DEPLOY_BLOCK,
+        toBlock: latest,
+        args: { id: poolId },
+      });
+      return logs[0] ?? null;
+    }
+  });
 
   const hookPools = initResults.filter(
     (l) => !!l && l.args?.hooks?.toLowerCase() === HOOK.toLowerCase(),
   );
 
-  // currency -> pools it appears in
-  interface RawPool {
-    counter: Address;
-    poolId: string;
-    currency0: Address;
-    currency1: Address;
-    tickSpacing: number;
+  // Seed fallback if logs empty but we know the pool
+  if (hookPools.length === 0) {
+    hookPools.push({
+      args: {
+        id: SEED_POOL_ID,
+        currency0: zeroAddress,
+        currency1: BURN_TOKEN,
+        tickSpacing: 60,
+        hooks: HOOK,
+      },
+    } as (typeof initResults)[0]);
   }
+
   const byCurrency = new Map<Address, RawPool[]>();
   for (const l of hookPools) {
     if (!l?.args?.currency0 || !l.args.currency1 || !l.args.id) continue;
@@ -227,19 +324,24 @@ export async function fetchSnapshot(): Promise<BoardSnapshot> {
     byCurrency.set(c1, [...(byCurrency.get(c1) ?? []), { ...base, counter: c0 }]);
   }
 
-  // fee volume — chunked (FeeCollected can also exceed 10k over full history)
-  const feeLogs = await getLogsChunked({
-    address: HOOK,
-    event: feeCollectedEvent,
-    fromBlock: DEPLOY_BLOCK,
-    toBlock: latest,
-  });
+  // Fee volume: recent window only (not deploy→now sequential chunks)
+  const feeFrom = latest > FEE_LOOKBACK_BLOCKS ? latest - FEE_LOOKBACK_BLOCKS : DEPLOY_BLOCK;
   const feeByCurrency = new Map<string, bigint>();
-  for (const l of feeLogs) {
-    const c = l.args?.currency as Address | undefined;
-    if (!c) continue;
-    const key = c.toLowerCase();
-    feeByCurrency.set(key, (feeByCurrency.get(key) ?? 0n) + (l.args?.amount ?? 0n));
+  try {
+    const feeLogs = await getLogsSmart({
+      address: HOOK,
+      event: feeCollectedEvent,
+      fromBlock: feeFrom,
+      toBlock: latest,
+    });
+    for (const l of feeLogs) {
+      const c = l.args?.currency as Address | undefined;
+      if (!c) continue;
+      const key = c.toLowerCase();
+      feeByCurrency.set(key, (feeByCurrency.get(key) ?? 0n) + (l.args?.amount ?? 0n));
+    }
+  } catch {
+    /* volume optional */
   }
 
   const currencies: CurrencyBoard[] = await Promise.all(
@@ -256,7 +358,7 @@ export async function fetchSnapshot(): Promise<BoardSnapshot> {
           poolId: p.poolId,
           label: `${meta.symbol}/${(await tokenMeta(p.counter)).symbol}`,
           counterCurrency: p.counter,
-          depth: 0, // unranked until a liquidity view is wired
+          depth: 0,
           currency0: p.currency0,
           currency1: p.currency1,
           tickSpacing: p.tickSpacing,
