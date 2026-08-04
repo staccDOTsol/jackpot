@@ -85,16 +85,17 @@ contract JackpotHookIntegrationTest is Deployers {
         assertEq(leader0, alice);
         assertEq(leader1, alice);
         assertEq(record0, exactInput);
-        assertEq(hookBalance, expectedFee * 10 / 100);
+        assertEq(hookBalance, expectedFee * 10 / 100); // protocol only on hook as ERC20
         assertEq(uint256(uint128(callerDelta.amount1())) + expectedFee, record1);
 
         (,, uint256 swapUnassigned,,) = hook.swapGames(Currency.unwrap(currency1));
         (,, uint256 donationUnassigned,,) = hook.donationGames(Currency.unwrap(currency1));
-        uint256 creatorShare = manager.balanceOf(address(this), currencyId);
+        // deploy test is creator + immutable dev (same address) → 15% + 5%
+        uint256 creatorAndDev = manager.balanceOf(address(this), currencyId);
         uint256 protocolShare = hook.protocolFees(Currency.unwrap(currency1));
-        assertEq(creatorShare, expectedFee * 20 / 100);
+        assertEq(creatorAndDev, expectedFee * 20 / 100);
         assertEq(protocolShare, expectedFee * 10 / 100);
-        assertEq(swapUnassigned + donationUnassigned + creatorShare + protocolShare, expectedFee);
+        assertEq(swapUnassigned + donationUnassigned + creatorAndDev + protocolShare, expectedFee);
         assertEq(manager.balanceOf(address(hook), currencyId), swapUnassigned + donationUnassigned);
     }
 
@@ -121,16 +122,19 @@ contract JackpotHookIntegrationTest is Deployers {
 
     function testRealManagerSettlementRotatesERC6909FeeReceivers() public {
         swap(key, true, -int256(1e15), abi.encodePacked(alice));
+        (, uint64 swapDeadline,,,) = hook.swapGames(Currency.unwrap(currency1));
         (,,,, uint256 outputAmount) = hook.swapGames(Currency.unwrap(currency1));
         uint256 totalFees = outputAmount * HOOK_FEE / 1_000_000;
         vm.warp(block.timestamp + 30 minutes);
         donateRouter.donate(key, 0, 2_000, abi.encodePacked(bob));
+        (, uint64 donationDeadline,,,) = hook.donationGames(Currency.unwrap(currency1));
 
-        vm.warp(block.timestamp + 30 minutes);
+        vm.warp(swapDeadline);
         hook.settleSwap(Currency.unwrap(currency1));
-        uint256 creatorShare = totalFees * 20 / 100;
+        // match hook: subtract shares (not totalFees * 70/100) to avoid truncation drift
         uint256 protocolShare = totalFees * 10 / 100;
-        uint256 gameShare = totalFees - creatorShare - protocolShare;
+        uint256 gameShare =
+            totalFees - totalFees * 15 / 100 - protocolShare - totalFees * 5 / 100;
         uint256 currencyId = currency1.toId();
         assertEq(hook.swapReceivers(Currency.unwrap(currency1)), alice);
         assertEq(manager.balanceOf(alice, currencyId), gameShare / 2);
@@ -138,9 +142,10 @@ contract JackpotHookIntegrationTest is Deployers {
 
         vm.expectRevert(JackpotHook.RoundActive.selector);
         hook.settleDonation(Currency.unwrap(currency1));
-        vm.warp(block.timestamp + 30 minutes);
+        vm.warp(donationDeadline);
         hook.settleDonation(Currency.unwrap(currency1));
         assertEq(hook.donationReceivers(Currency.unwrap(currency1)), bob);
+        // donation unassigned only (donate doesn't add swap game fees) — still bootstrap from first swap's donation half
         assertEq(manager.balanceOf(bob, currencyId), gameShare - gameShare / 2);
         assertEq(manager.balanceOf(address(hook), currencyId), 0);
         assertEq(currency1.balanceOf(address(hook)), protocolShare);
@@ -174,7 +179,10 @@ contract JackpotHookIntegrationTest is Deployers {
         assertEq(record, 2e12);
         assertEq(hook.poolCreators(secondKey.toId()), bob);
         uint256 protocolDelta = hook.protocolFees(Currency.unwrap(secondPoolFeeCurrency)) - protocolBefore;
-        assertEq(manager.balanceOf(bob, secondPoolFeeCurrency.toId()) - creatorCreditBefore, protocolDelta * 2);
+        // creator 15% vs protocol 10% → creator credit = protocol * 15/10 = protocol * 3/2
+        assertEq(
+            manager.balanceOf(bob, secondPoolFeeCurrency.toId()) - creatorCreditBefore, protocolDelta * 3 / 2
+        );
     }
 
     function testActualPoolInitializationRejectsNonzeroLPFee() public {
@@ -230,18 +238,21 @@ contract JackpotHookIntegrationTest is Deployers {
         assertEq(alice.balance, 0);
     }
 
-    function testProtocolShareRoutesToProjectTokenAndBurns() public {
+    function testProtocolShareRoutesToProjectTokenAndSinksToDead() public {
         swap(key, true, -int256(1e15), abi.encodePacked(alice));
         address inputCurrency = Currency.unwrap(currency1);
         uint256 reserved = hook.protocolFees(inputCurrency);
         assertGt(reserved, 0);
 
         uint256 supplyBefore = burnToken.totalSupply();
+        uint256 deadBefore = burnToken.balanceOf(hook.BURN_SINK());
         uint256 burned = hook.burnProtocolFees(inputCurrency, 0, reserved * 2, hex"1234");
         assertEq(burned, reserved * 2);
         assertEq(hook.protocolFees(inputCurrency), 0);
-        assertEq(supplyBefore - burnToken.totalSupply(), burned);
+        // Pons-style: totalSupply unchanged; inventory sits at dead
+        assertEq(burnToken.totalSupply(), supplyBefore);
         assertEq(burnToken.balanceOf(address(hook)), 0);
+        assertEq(burnToken.balanceOf(hook.BURN_SINK()) - deadBefore, burned);
         assertEq(currency1.balanceOf(address(burnRouter)), reserved);
     }
 }

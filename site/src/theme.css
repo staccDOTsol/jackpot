@@ -1,51 +1,64 @@
 /* ============================================================
-   jackpot.army — design tokens
-   Emotion: urgency + momentum. Gold on warm near-black.
-   All color in oklch; chroma clamped at lightness extremes;
-   neutrals tinted toward the brand hue (85° warm gold).
+   oursum.lol — design tokens
+   Emotion: heat + velocity + payout dopamine.
+   Magenta/rose win-streak on cool near-black; mint for "earning now".
+   Gold is rare (money/crown only). Neutrals tinted toward brand hue.
    ============================================================ */
 
 :root {
-  /* --- neutrals: warm-tinted blacks → warm off-whites (hue 75–85) --- */
-  --ink-0: oklch(0.13 0.012 75);   /* page ground */
-  --ink-1: oklch(0.17 0.014 78);   /* raised surface */
-  --ink-2: oklch(0.22 0.016 80);   /* card / sheet */
-  --ink-3: oklch(0.29 0.018 82);   /* border, divider */
-  --ink-4: oklch(0.42 0.02 82);    /* muted text */
-  --ink-5: oklch(0.62 0.02 84);    /* secondary text */
-  --ink-6: oklch(0.83 0.015 86);   /* body text */
-  --ink-7: oklch(0.96 0.008 90);   /* headline text */
+  /* cool-black neutrals, slight magenta cast */
+  --ink-0: oklch(0.11 0.02 320);
+  --ink-1: oklch(0.15 0.025 322);
+  --ink-2: oklch(0.19 0.03 324);
+  --ink-3: oklch(0.27 0.035 325);
+  --ink-4: oklch(0.45 0.03 320);
+  --ink-5: oklch(0.68 0.025 318);
+  --ink-6: oklch(0.88 0.015 310);
+  --ink-7: oklch(0.98 0.01 300);
 
-  /* --- brand: jackpot gold (60-30-10: gold is the rare 10) --- */
-  --gold-dim: oklch(0.55 0.1 85);
-  --gold: oklch(0.8 0.16 85);
-  --gold-hot: oklch(0.87 0.17 90);
-  --gold-ghost: oklch(0.8 0.16 85 / 0.12);
-  --gold-line: oklch(0.8 0.16 85 / 0.35);
+  /* brand: hot rose / win pink (the 10%) */
+  --heat-dim: oklch(0.48 0.18 8);
+  --heat: oklch(0.68 0.24 12);
+  --heat-hot: oklch(0.78 0.22 18);
+  --heat-ghost: oklch(0.68 0.24 12 / 0.14);
+  --heat-line: oklch(0.68 0.24 12 / 0.42);
+  --heat-glow: oklch(0.68 0.24 12 / 0.35);
 
-  /* --- semantics, same space --- */
-  --live: oklch(0.78 0.17 150);      /* earning-now green */
-  --live-ghost: oklch(0.78 0.17 150 / 0.12);
-  --hot: oklch(0.66 0.21 25);        /* expiring red */
-  --hot-ghost: oklch(0.66 0.21 25 / 0.14);
-  --warn: oklch(0.78 0.15 70);
-  --danger: oklch(0.6 0.22 28);
+  /* legacy aliases used across sheets */
+  --gold-dim: var(--heat-dim);
+  --gold: var(--heat);
+  --gold-hot: var(--heat-hot);
+  --gold-ghost: var(--heat-ghost);
+  --gold-line: var(--heat-line);
 
-  /* --- type --- */
-  --font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
-  --font-body: "IBM Plex Sans", system-ui, sans-serif;
+  /* money / crown (rare) */
+  --coin: oklch(0.86 0.14 95);
+  --coin-ghost: oklch(0.86 0.14 95 / 0.12);
+
+  /* live stream mint */
+  --live: oklch(0.84 0.19 155);
+  --live-ghost: oklch(0.84 0.19 155 / 0.14);
+  --live-hot: oklch(0.9 0.17 150);
+
+  --hot: oklch(0.7 0.22 25);
+  --hot-ghost: oklch(0.7 0.22 25 / 0.16);
+  --warn: oklch(0.82 0.14 80);
+  --danger: oklch(0.62 0.24 20);
+
+  /* type — display punches, body clean, nums mono */
+  --font-display: "Unbounded", "Arial Black", system-ui, sans-serif;
+  --font-body: "Manrope", system-ui, sans-serif;
   --font-num: "JetBrains Mono", ui-monospace, monospace;
 
-  /* modular scale ~1.25, mobile base 15px */
-  --text-xs: 0.72rem;
-  --text-sm: 0.83rem;
+  --text-xs: 0.7rem;
+  --text-sm: 0.8125rem;
   --text-md: 1rem;
-  --text-lg: 1.25rem;
-  --text-xl: 1.56rem;
+  --text-lg: 1.2rem;
+  --text-xl: 1.5rem;
   --text-2xl: 1.95rem;
-  --text-3xl: 2.44rem;
+  --text-3xl: 2.6rem;
+  --text-4xl: 3.2rem;
 
-  /* --- space (4px base) --- */
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
@@ -53,19 +66,22 @@
   --sp-5: 24px;
   --sp-6: 32px;
   --sp-7: 48px;
+  --sp-8: 64px;
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 16px;
+  --radius-sm: 8px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
 
-  /* --- motion --- */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-snap: cubic-bezier(0.2, 0.9, 0.2, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --dur-fast: 120ms;
-  --dur-med: 220ms;
-  --dur-slow: 420ms;
+  --dur-fast: 140ms;
+  --dur-med: 260ms;
+  --dur-slow: 480ms;
 
-  --tapmin: 44px; /* minimum touch target */
+  --tapmin: 44px;
+  --shell-max: 720px;
 
   color-scheme: dark;
 }
@@ -86,27 +102,49 @@ html {
 
 body {
   margin: 0;
-  background: var(--ink-0);
+  min-height: 100dvh;
   color: var(--ink-6);
   font-family: var(--font-body);
   line-height: 1.5;
+  font-weight: 500;
   -webkit-font-smoothing: antialiased;
-  min-height: 100dvh;
+  background:
+    radial-gradient(1200px 600px at 10% -10%, oklch(0.35 0.18 12 / 0.35), transparent 55%),
+    radial-gradient(900px 500px at 100% 0%, oklch(0.4 0.14 155 / 0.18), transparent 50%),
+    radial-gradient(800px 700px at 50% 120%, oklch(0.3 0.12 300 / 0.25), transparent 55%),
+    var(--ink-0);
+  background-attachment: fixed;
+}
+
+body::before {
+  content: "";
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  opacity: 0.045;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 180px;
+}
+
+#root {
+  position: relative;
+  z-index: 1;
 }
 
 h1, h2, h3 {
   font-family: var(--font-display);
   color: var(--ink-7);
-  line-height: 1.1;
-  letter-spacing: 0.01em;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
   margin: 0;
+  font-weight: 700;
 }
 
-/* every figure in the product is tabular mono */
 .num {
   font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.03em;
 }
 
 button {
@@ -121,13 +159,13 @@ button:focus-visible,
 a:focus-visible,
 input:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--gold);
-  outline-offset: 2px;
+  outline: 2px solid var(--heat-hot);
+  outline-offset: 3px;
   border-radius: var(--radius-sm);
 }
 
 button:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
@@ -137,8 +175,8 @@ input {
 }
 
 ::selection {
-  background: var(--gold-ghost);
-  color: var(--gold-hot);
+  background: var(--heat-ghost);
+  color: var(--heat-hot);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -10,22 +10,28 @@ import {
 } from "viem";
 import type { BoardSnapshot, CurrencyBoard, MiniGame, PoolRef } from "./types";
 
-/* ---- deployed system (verified on-chain 2026-07-14) ---- */
-export const HOOK: Address = "0x83122685A4B0b8AFbe0F6Eff82AaA308e64ca054";
-export const FACTORY: Address = "0x78D9FC172b5937b5236519Fc08A544a0552Ed711";
-export const BURN_ROUTER: Address = "0x70589a03af838D33ED26e87A14D85Be6DF1a3fD0";
+/* ---- holdsum — anon deploy (15/10/5, setBurnToken, dead sink) ---- */
+export const HOOK: Address = "0x49a446E0DC7A4F998ac2CB4E5Ce861cc79e16054";
+export const FACTORY: Address = "0xA79B1ca5b0c5ebCCdB83Fe652E75dfB10c0981b9";
+export const BURN_ROUTER: Address = "0xd79397EAc065dc291c8d146564dA2dEa6A534587";
 export const POOL_MANAGER: Address = "0x8366a39CC670B4001A1121B8F6A443A643e40951";
-export const BURN_TOKEN: Address = "0x7211e60E1496B6b35df0C1F00327cB153862Cafe";
+/** Protocol sink mint (burnToken) — operator swaps then xfers to 0xdead. */
+export const BURN_TOKEN: Address = "0x4F38B1C247AA145A146313378d1E2a79168e6A47";
 export const SWAP_ROUTER: Address = "0x1EeFD34222db4d85b660c6C876526337BE293160";
 export const DONATE_ROUTER: Address = "0x3658f352D2822c11EAb921A62DFdf4EFf0D94478";
 export const FLASH_ROUTER: Address = "0x39718fe6340b8531b955847C4585a42ec8545B1D";
-export const ONE_TX_LAUNCHER: Address = "0xa4e1B1Cee2a80F13c2745280ceFE3605a5AC0Ec3";
-export const DEPLOY_BLOCK = 10055312n;
+/** PoolModifyLiquidityTest — used for single-sided seeds (SeedJackpotLiquidity). */
+export const LIQ_ROUTER: Address = "0xeb0C3C403A64069659D3Ee39a6fC538351a8c456";
+export const ONE_TX_LAUNCHER: Address = "0x9198023D8615801ee38268f1628070E4e9806b70";
+/** Multi-target spray: 1 ETH payment for flash/donate; 1 max-approve for dump. */
+export const SPRAY_BATCH: Address = "0xA74013c153f2C6a606D34faed81f1FEd54B58ad2";
+/** Hook CREATE2 deploy block (Blockscout creation). */
+export const DEPLOY_BLOCK = 27211579n;
 export const HOOK_FEE_PPM = 10_000;
 export const ROUND_DURATION_S = 3600;
 
-/** Seed pool ETH/JACKPOT — always show even if log scan is thin. */
-const SEED_POOL_ID = "0x3a423e7d8e910ed762b89c7a58d2b23ed3037358185f8aedd9ed8a0c463fbea8" as const;
+/** Seed pool ETH/SINK on this hook — always show even if log scan is thin. */
+const SEED_POOL_ID = "0x519e3053d9902400c6111fc5268be1839ef02e9611da9a70b67bd65c8b7567ae" as const;
 
 /** Parallel eth_getLogs workers when we must chunk. */
 const LOG_CONCURRENCY = 12;
@@ -33,19 +39,24 @@ const LOG_CONCURRENCY = 12;
 const LOG_BLOCK_CHUNK = 250_000n;
 /** Fee volume: last ~3 days of RH blocks (~2s/block → ~130k/day). */
 const FEE_LOOKBACK_BLOCKS = 400_000n;
-const CACHE_KEY = "jackpot.board.v2";
+const CACHE_KEY = "holdsum.board.v1";
 const CACHE_TTL_MS = 60_000;
+
+/** Alchemy RH mainnet (preferred). Override with VITE_RPC_URL at build time. */
+export const RPC_URL =
+  (import.meta.env.VITE_RPC_URL as string | undefined)?.trim() ||
+  "https://robinhood-mainnet.g.alchemy.com/v2/alch_-mFTJApAN8X4XgA_lVN8m";
 
 export const robinhood = defineChain({
   id: 4663,
   name: "Robinhood Chain",
   nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-  rpcUrls: { default: { http: ["https://rpc.mainnet.chain.robinhood.com/"] } },
+  rpcUrls: { default: { http: [RPC_URL] } },
 });
 
 export const client = createPublicClient({
   chain: robinhood,
-  transport: http(undefined, { batch: true, retryCount: 2 }),
+  transport: http(RPC_URL, { batch: true, retryCount: 2 }),
 });
 
 const hookAbi = parseAbi([

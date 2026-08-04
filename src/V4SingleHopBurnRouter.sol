@@ -46,7 +46,8 @@ contract V4SingleHopBurnRouter is IBurnRouter, IUnlockCallback {
     }
 
     IPoolManager public immutable poolManager;
-    address public immutable projectToken;
+    /// @dev Seed / display only after bind — live swaps always read `hook.burnToken()`.
+    address public projectToken;
     address public owner;
     address public jackpotHook;
 
@@ -66,6 +67,7 @@ contract V4SingleHopBurnRouter is IBurnRouter, IUnlockCallback {
 
     event OwnershipTransferred(address indexed oldOwner, address indexed newOwner);
     event HookBound(address indexed hook);
+    event ProjectTokenSynced(address indexed projectToken);
     event BurnSwap(address indexed inputCurrency, uint256 amountIn, uint256 amountOut, PoolId indexed poolId);
 
     constructor(IPoolManager manager_, address projectToken_, address owner_) {
@@ -76,6 +78,7 @@ contract V4SingleHopBurnRouter is IBurnRouter, IUnlockCallback {
         projectToken = projectToken_;
         owner = owner_;
         emit OwnershipTransferred(address(0), owner_);
+        emit ProjectTokenSynced(projectToken_);
     }
 
     modifier onlyOwner() {
@@ -91,16 +94,28 @@ contract V4SingleHopBurnRouter is IBurnRouter, IUnlockCallback {
     }
 
     /// @notice Permanently binds the adapter to the deployed JACKPOT hook.
+    /// @dev Does not freeze projectToken — after bind, swaps follow `hook.burnToken()` so
+    ///      `JackpotHook.setBurnToken` stays self-consistent without rebinding.
     function bindHook(address hook) external onlyOwner {
         if (jackpotHook != address(0)) revert HookAlreadyBound();
         if (hook == address(0) || hook.code.length == 0) revert InvalidConfiguration();
         IJackpotBurnConfiguration configuration = IJackpotBurnConfiguration(hook);
         if (
-            address(configuration.poolManager()) != address(poolManager) || configuration.burnToken() != projectToken
+            address(configuration.poolManager()) != address(poolManager)
                 || address(configuration.burnRouter()) != address(this)
+                || configuration.burnToken() == address(0)
         ) revert InvalidConfiguration();
         jackpotHook = hook;
+        // cache current protocol mint (updated on each swap from hook)
+        projectToken = configuration.burnToken();
         emit HookBound(hook);
+        emit ProjectTokenSynced(projectToken);
+    }
+
+    /// @notice Live protocol mint from the bound hook (falls back to constructor seed pre-bind).
+    function liveProjectToken() public view returns (address) {
+        if (jackpotHook == address(0)) return projectToken;
+        return IJackpotBurnConfiguration(jackpotHook).burnToken();
     }
 
     function swapToBurnToken(
@@ -128,9 +143,15 @@ contract V4SingleHopBurnRouter is IBurnRouter, IUnlockCallback {
         returns (uint256 amountOut)
     {
         if (msg.sender != jackpotHook) revert OnlyHook();
+        // Always follow the hook's current protocol token (setProtocolToken-aware).
+        address pt = liveProjectToken();
+        if (pt != projectToken) {
+            // keep public projectToken warm for indexers / UIs
+            projectToken = pt;
+        }
         if (
-            request.burnToken != projectToken || request.inputCurrency == projectToken
-                || request.recipient != jackpotHook || request.amountIn == 0
+            request.burnToken != pt || request.inputCurrency == pt || request.recipient != jackpotHook
+                || request.amountIn == 0
         ) {
             revert InvalidRoute();
         }
@@ -146,7 +167,7 @@ contract V4SingleHopBurnRouter is IBurnRouter, IUnlockCallback {
         PoolId poolId = route.key.toId();
 
         Currency input = Currency.wrap(request.inputCurrency);
-        Currency output = Currency.wrap(projectToken);
+        Currency output = Currency.wrap(pt);
         if (!((route.key.currency0 == input && route.key.currency1 == output)
                     || (route.key.currency1 == input && route.key.currency0 == output))) revert InvalidRoute();
 

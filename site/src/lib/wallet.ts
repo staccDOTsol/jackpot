@@ -1,6 +1,17 @@
 import { createWalletClient, custom, parseAbi, parseEther, parseUnits, zeroAddress, type Address } from "viem";
-import { client, DONATE_ROUTER, FACTORY, FLASH_ROUTER, robinhood, SWAP_ROUTER } from "./chain";
+import {
+  client,
+  DONATE_ROUTER,
+  FACTORY,
+  FLASH_ROUTER,
+  HOOK,
+  LIQ_ROUTER,
+  robinhood,
+  SPRAY_BATCH,
+  SWAP_ROUTER,
+} from "./chain";
 import type { PoolRef } from "./types";
+import { singleSidedToken1Range } from "./tickMath";
 
 declare global {
   interface Window {
@@ -58,18 +69,22 @@ export interface CreatePoolParams {
   tickSpacing?: number;
 }
 
+function ethTokenKey(token: Address, hooks: Address, tickSpacing = 60) {
+  return {
+    currency0: zeroAddress as Address,
+    currency1: token,
+    fee: 0,
+    tickSpacing,
+    hooks,
+  };
+}
+
 /** Initialize an ETH/<token> JACKPOT pool via the creator factory. Caller becomes permanent creator. */
 export async function createPool(p: CreatePoolParams): Promise<`0x${string}`> {
   if (!window.ethereum) throw new Error("no wallet installed");
   if (p.token.toLowerCase() === zeroAddress) throw new Error("token must be an ERC-20");
   const wallet = createWalletClient({ chain: robinhood, transport: custom(window.ethereum) });
-  const key = {
-    currency0: zeroAddress as Address, // native ETH sorts first always
-    currency1: p.token,
-    fee: 0, // hook mandate: zero LP fee
-    tickSpacing: p.tickSpacing ?? 60,
-    hooks: p.hooks,
-  };
+  const key = ethTokenKey(p.token, p.hooks, p.tickSpacing ?? 60);
   const sqrtPriceX96 = sqrtPriceX96FromTokensPerEth(p.tokensPerEth);
   const { request } = await client.simulateContract({
     account: p.account,
@@ -79,6 +94,121 @@ export async function createPool(p: CreatePoolParams): Promise<`0x${string}`> {
     args: [key, sqrtPriceX96],
   });
   return wallet.writeContract(request);
+}
+
+const liqRouterAbi = parseAbi([
+  "function modifyLiquidity((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) key, (int24 tickLower, int24 tickUpper, int256 liquidityDelta, bytes32 salt) params, bytes hookData) payable returns (bytes)",
+]);
+
+export interface SeedParams {
+  account: Address;
+  token: Address;
+  hooks: Address;
+  /** Human units of the token to place single-sided below price. */
+  tokenAmount: string;
+  /** Same price used at init (tokens per ETH). Needed to place the band. */
+  tokensPerEth: string;
+  tickSpacing?: number;
+  decimals?: number;
+}
+
+/**
+ * Single-sided token seed below the current price (buy inventory).
+ * Requires the pool already initialized. Uses the on-chain PoolModifyLiquidityTest.
+ */
+export async function seedSingleSided(p: SeedParams): Promise<`0x${string}`> {
+  if (!window.ethereum) throw new Error("no wallet installed");
+  const spacing = p.tickSpacing ?? 60;
+  const decimals = p.decimals ?? 18;
+  const amount = parseUnits(p.tokenAmount, decimals);
+  if (amount <= 0n) throw new Error("seed amount must be positive");
+
+  const sqrtPriceX96 = sqrtPriceX96FromTokensPerEth(p.tokensPerEth);
+  const { tickLower, tickUpper, liquidity: liqFn } = singleSidedToken1Range(sqrtPriceX96, spacing);
+  const liquidity = liqFn(amount);
+  if (liquidity <= 0n) throw new Error("seed produced zero liquidity — check price/amount");
+
+  await ensureAllowance(p.account, p.token, LIQ_ROUTER, amount);
+
+  const key = ethTokenKey(p.token, p.hooks, spacing);
+  const { request } = await client.simulateContract({
+    account: p.account,
+    address: LIQ_ROUTER,
+    abi: liqRouterAbi,
+    functionName: "modifyLiquidity",
+    args: [
+      key,
+      {
+        tickLower,
+        tickUpper,
+        liquidityDelta: liquidity,
+        salt: "0x0000000000000000000000000000000000000000000000000000000000000000",
+      },
+      "0x",
+    ],
+  });
+  const tx = await walletClient().writeContract(request);
+  await client.waitForTransactionReceipt({ hash: tx });
+  return tx;
+}
+
+export interface CreateAndSeedParams extends CreatePoolParams {
+  /** Human token units to seed. Empty/zero = init only. */
+  seedAmount?: string;
+  decimals?: number;
+}
+
+export interface CreateAndSeedResult {
+  initTx: `0x${string}`;
+  seedTx?: `0x${string}`;
+}
+
+/** Init pool (claim creator) then optionally single-side seed. */
+export async function createAndSeed(p: CreateAndSeedParams): Promise<CreateAndSeedResult> {
+  const initTx = await createPool(p);
+  await client.waitForTransactionReceipt({ hash: initTx });
+
+  const seedRaw = (p.seedAmount ?? "").trim();
+  if (!seedRaw || parseFloat(seedRaw) <= 0) return { initTx };
+
+  const seedTx = await seedSingleSided({
+    account: p.account,
+    token: p.token,
+    hooks: p.hooks,
+    tokenAmount: seedRaw,
+    tokensPerEth: p.tokensPerEth,
+    tickSpacing: p.tickSpacing,
+    decimals: p.decimals,
+  });
+  return { initTx, seedTx };
+}
+
+/** Dexscreener mid → tokens per 1 ETH for an 18-dec token (best-effort). */
+export async function suggestTokensPerEth(token: Address): Promise<string | null> {
+  try {
+    const res = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${token}`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      pairs?: { priceNative?: string; liquidity?: { usd?: number }; quoteToken?: { symbol?: string } }[];
+    };
+    const pairs = (data.pairs ?? [])
+      .filter((p) => {
+        const q = (p.quoteToken?.symbol ?? "").toUpperCase();
+        return q === "WETH" || q === "ETH";
+      })
+      .sort((a, b) => (b.liquidity?.usd ?? 0) - (a.liquidity?.usd ?? 0));
+    const priceNative = pairs[0]?.priceNative; // ETH per 1 token
+    if (!priceNative) return null;
+    const ethPerToken = parseFloat(priceNative);
+    if (!(ethPerToken > 0)) return null;
+    const tokensPerEth = 1 / ethPerToken;
+    // integer-ish for the price field; keep ~0 decimals for huge mids
+    if (tokensPerEth >= 1e6) return Math.round(tokensPerEth).toString();
+    if (tokensPerEth >= 1) return tokensPerEth.toFixed(2);
+    return tokensPerEth.toPrecision(6);
+  } catch {
+    return null;
+  }
 }
 
 /* ============ play transactions ============ */
@@ -262,6 +392,98 @@ export async function playFlash(
     functionName: "flashPlay",
     args: [toKey(pool, hooks), boostedSize, beneficiary],
     value: stake,
+  });
+  const tx = await walletClient().writeContract(request);
+  await client.waitForTransactionReceipt({ hash: tx });
+  return tx;
+}
+
+/* ============ batch spray (1 eth payment / 1 max-approve for dump) ============ */
+
+const sprayBatchAbi = parseAbi([
+  "function sprayFlashEqual((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks)[] keys, uint256 boostX, address beneficiary) payable returns (uint256 ethSpent, uint256 ethRefunded)",
+  "function sprayFlash((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks)[] keys, uint256[] stakes, uint256[] boostedSizes, address beneficiary) payable returns (uint256 ethSpent, uint256 ethRefunded)",
+  "function sprayDonate((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks)[] keys, uint256[] stakes, uint16 donateBps, address beneficiary) payable returns (uint256 ethSpent, uint256 ethRefunded)",
+  "function sprayDump((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks)[] keys, uint256[] amounts, address beneficiary)",
+]);
+
+function toBatchKey(pool: PoolRef) {
+  return {
+    currency0: pool.currency0 as Address,
+    currency1: pool.currency1 as Address,
+    fee: 0,
+    tickSpacing: pool.tickSpacing,
+    hooks: HOOK,
+  };
+}
+
+/** One wallet confirm: multi flash with equal stake = msg.value / N, boost multiplier. */
+export async function batchSprayFlashEqual(
+  account: Address,
+  pools: PoolRef[],
+  totalEth: bigint,
+  boostX: number,
+  beneficiary: Address,
+): Promise<`0x${string}`> {
+  if (pools.length === 0) throw new Error("no targets");
+  const keys = pools.map(toBatchKey);
+  const { request } = await client.simulateContract({
+    account,
+    address: SPRAY_BATCH,
+    abi: sprayBatchAbi,
+    functionName: "sprayFlashEqual",
+    args: [keys, BigInt(boostX), beneficiary],
+    value: totalEth,
+  });
+  const tx = await walletClient().writeContract(request);
+  await client.waitForTransactionReceipt({ hash: tx });
+  return tx;
+}
+
+/** One wallet confirm: buy+donate per target. stakes.length === pools.length. */
+export async function batchSprayDonate(
+  account: Address,
+  pools: PoolRef[],
+  stakes: bigint[],
+  donateBps: number,
+  beneficiary: Address,
+): Promise<`0x${string}`> {
+  if (pools.length === 0 || stakes.length !== pools.length) throw new Error("bad spray args");
+  const total = stakes.reduce((a, b) => a + b, 0n);
+  const keys = pools.map(toBatchKey);
+  const { request } = await client.simulateContract({
+    account,
+    address: SPRAY_BATCH,
+    abi: sprayBatchAbi,
+    functionName: "sprayDonate",
+    args: [keys, stakes, donateBps, beneficiary],
+    value: total,
+  });
+  const tx = await walletClient().writeContract(request);
+  await client.waitForTransactionReceipt({ hash: tx });
+  return tx;
+}
+
+/** Dump: one max-approve per token (call ensure once), then one dump tx. */
+export async function batchSprayDump(
+  account: Address,
+  pools: PoolRef[],
+  amounts: bigint[],
+  beneficiary: Address,
+): Promise<`0x${string}`> {
+  if (pools.length === 0 || amounts.length !== pools.length) throw new Error("bad dump args");
+  for (let i = 0; i < pools.length; i++) {
+    if (amounts[i] > 0n) {
+      await ensureAllowance(account, pools[i].currency1 as Address, SPRAY_BATCH, amounts[i]);
+    }
+  }
+  const keys = pools.map(toBatchKey);
+  const { request } = await client.simulateContract({
+    account,
+    address: SPRAY_BATCH,
+    abi: sprayBatchAbi,
+    functionName: "sprayDump",
+    args: [keys, amounts, beneficiary],
   });
   const tx = await walletClient().writeContract(request);
   await client.waitForTransactionReceipt({ hash: tx });

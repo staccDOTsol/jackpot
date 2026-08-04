@@ -1,0 +1,12 @@
+{
+  "name": "jackpot-crank",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node smart-players.mjs",
+    "once": "node smart-players.mjs --once"
+  },
+  "dependencies": {
+    "viem": "^2.55.2"
+  }
+}

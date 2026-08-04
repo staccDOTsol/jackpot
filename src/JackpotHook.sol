@@ -11,12 +11,12 @@ import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {IBurnRouter} from "./interfaces/IBurnRouter.sol";
-import {IBurnableERC20} from "./interfaces/IBurnableERC20.sol";
 import {PoolCreatorFactory} from "./PoolCreatorFactory.sol";
 
 /// @notice Two independent cross-pool games per currency: largest swap and largest v4 donation.
 /// @dev Pools must use a zero LP fee. The hook charges its own fee on the
 ///      unspecified side of each swap and applies the creator/protocol/game waterfall.
+///      Protocol share: swap inventory → burnToken (if needed), then transfer to `BURN_SINK` (Pons-style).
 contract JackpotHook is IHooks {
     using BalanceDeltaLibrary for BalanceDelta;
     using CurrencyLibrary for Currency;
@@ -24,8 +24,12 @@ contract JackpotHook is IHooks {
 
     uint24 public constant FEE_DENOMINATOR = 1_000_000;
     uint256 public constant SHARE_DENOMINATOR = 100;
-    uint256 public constant CREATOR_SHARE = 20;
+    /// @dev Of hook fee: 15 creator + 10 protocol + 5 dev = 30 fixed; remainder 70 → crowns 35/35.
+    uint256 public constant CREATOR_SHARE = 15;
     uint256 public constant PROTOCOL_SHARE = 10;
+    uint256 public constant DEV_SHARE = 5;
+    /// @notice Pons-style sink — protocol inventory is transferred here (not supply-reducing burn()).
+    address public constant BURN_SINK = address(0x000000000000000000000000000000000000dEaD);
     uint256 public constant HOOK_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_DONATE_FLAG
         | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG;
 
@@ -40,10 +44,15 @@ contract JackpotHook is IHooks {
     IPoolManager public immutable poolManager;
     uint24 public immutable hookFee;
     uint64 public immutable roundDuration;
-    address public immutable burnToken;
+    /// @notice Protocol sink mint (swap target before transfer to `BURN_SINK`). Mutable via `setBurnToken`.
+    address public burnToken;
     IBurnRouter public immutable burnRouter;
     address public immutable burnOperator;
+    /// @notice Immutable deployer — permanent 5% of every hook fee (dev share).
+    address public immutable dev;
     PoolCreatorFactory public immutable poolCreatorFactory;
+    /// @notice Admin for `setBurnToken` / ownership only — cannot touch games, fees, or crowns.
+    address public owner;
 
     mapping(PoolId poolId => address creator) public pendingPoolCreators;
     mapping(PoolId poolId => address creator) public poolCreators;
@@ -70,13 +79,15 @@ contract JackpotHook is IHooks {
     error InvalidRecipient();
     error InvalidHookData();
     error OnlyOperator();
+    error OnlyOwner();
     error InvalidBurnAmount();
     error InsufficientBurnOutput();
     error BurnRouterOutputMismatch();
     error BurnBalanceMismatch();
-    error BurnSupplyMismatch();
+    error BurnSinkMismatch();
     error CreditTransferFailed();
     error RoundActive();
+    error InvalidOwner();
 
     event PoolCreatorProposed(PoolId indexed poolId, address indexed creator);
     event PoolCreatorRegistered(PoolId indexed poolId, address indexed creator);
@@ -87,6 +98,7 @@ contract JackpotHook is IHooks {
         uint256 amount,
         uint256 creatorShare,
         uint256 protocolShare,
+        uint256 devShare,
         uint256 swapShare,
         uint256 donationShare
     );
@@ -104,6 +116,8 @@ contract JackpotHook is IHooks {
         address indexed currency, uint64 indexed round, address indexed receiver, uint256 bootstrapCredit
     );
     event ProtocolFeesBurned(address indexed inputCurrency, uint256 amountIn, uint256 burnAmount);
+    event BurnTokenUpdated(address indexed oldToken, address indexed newToken);
+    event OwnershipTransferred(address indexed oldOwner, address indexed newOwner);
 
     constructor(
         IPoolManager manager_,
@@ -127,12 +141,39 @@ contract JackpotHook is IHooks {
         burnToken = burnToken_;
         burnRouter = burnRouter_;
         burnOperator = burnOperator_;
+        // Use burnOperator (not msg.sender): CREATE2 factory deploys set msg.sender to the proxy.
+        dev = burnOperator_;
+        owner = burnOperator_;
         poolCreatorFactory = new PoolCreatorFactory(manager_, address(this));
+        emit OwnershipTransferred(address(0), burnOperator_);
+        emit BurnTokenUpdated(address(0), burnToken_);
     }
 
     modifier onlyPoolManager() {
         if (msg.sender != address(poolManager)) revert OnlyPoolManager();
         _;
+    }
+
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert OnlyOwner();
+        _;
+    }
+
+    /// @notice Point protocol sink mint at a new token (e.g. a new Pons launch).
+    /// @dev Does not migrate `protocolFees` already accrued under the old mint — sink those first if possible.
+    function setBurnToken(address newToken) external onlyOwner {
+        if (newToken == address(0) || newToken == BURN_SINK) revert InvalidBurnConfiguration();
+        address old = burnToken;
+        if (newToken == old) return;
+        burnToken = newToken;
+        emit BurnTokenUpdated(old, newToken);
+    }
+
+    function transferOwnership(address newOwner) external onlyOwner {
+        if (newOwner == address(0)) revert InvalidOwner();
+        address old = owner;
+        owner = newOwner;
+        emit OwnershipTransferred(old, newOwner);
     }
 
     /// @notice Prepares creator state for an atomic initialization by this hook's immutable factory.
@@ -201,7 +242,9 @@ contract JackpotHook is IHooks {
         address currency = Currency.unwrap(feeCurrency);
         uint256 creatorAmount = feeAmount * CREATOR_SHARE / SHARE_DENOMINATOR;
         uint256 protocolAmount = feeAmount * PROTOCOL_SHARE / SHARE_DENOMINATOR;
-        uint256 gameAmount = feeAmount - creatorAmount - protocolAmount;
+        uint256 devAmount = feeAmount * DEV_SHARE / SHARE_DENOMINATOR;
+        // remainder → crowns (35/35 when shares are 15/10/5)
+        uint256 gameAmount = feeAmount - creatorAmount - protocolAmount - devAmount;
         uint256 swapAmount = gameAmount / 2;
         uint256 donationAmount = gameAmount - swapAmount;
 
@@ -210,11 +253,20 @@ contract JackpotHook is IHooks {
         MiniGame storage swapGame = _prepareSwap(currency);
         MiniGame storage donationGame = _prepareDonation(currency);
         _creditReceiver(feeCurrency, creator, creatorAmount);
+        _creditReceiver(feeCurrency, dev, devAmount);
         _creditGame(feeCurrency, swapGame, swapReceivers[currency], swapAmount);
         _creditGame(feeCurrency, donationGame, donationReceivers[currency], donationAmount);
         poolManager.take(feeCurrency, address(this), protocolAmount);
         emit FeeCollected(
-            currency, player, creator, feeAmount, creatorAmount, protocolAmount, swapAmount, donationAmount
+            currency,
+            player,
+            creator,
+            feeAmount,
+            creatorAmount,
+            protocolAmount,
+            devAmount,
+            swapAmount,
+            donationAmount
         );
     }
 
@@ -244,8 +296,8 @@ contract JackpotHook is IHooks {
         _settleDonation(currency, game);
     }
 
-    /// @notice Converts reserved protocol fees into the project token and destroys them through `burn(uint256)`.
-    /// @dev Restricted because the operator supplies route and slippage data.
+    /// @notice Converts reserved protocol fees into `burnToken` (swap if needed), then transfers to `BURN_SINK`.
+    /// @dev Pons-style sink: no `burn(uint256)` / supply reduction required. Operator supplies route + slippage.
     function burnProtocolFees(address inputCurrency, uint256 amount, uint256 minAmountOut, bytes calldata routeData)
         external
         returns (uint256 burnAmount)
@@ -256,35 +308,31 @@ contract JackpotHook is IHooks {
         if (amount == 0 || amount > available) revert InvalidBurnAmount();
         protocolFees[inputCurrency] = available - amount;
 
-        if (inputCurrency == burnToken) {
+        address token = burnToken;
+        if (inputCurrency == token) {
             if (amount < minAmountOut) revert InsufficientBurnOutput();
             burnAmount = amount;
         } else {
             Currency input = Currency.wrap(inputCurrency);
-            Currency output = Currency.wrap(burnToken);
+            Currency output = Currency.wrap(token);
             uint256 balanceBefore = output.balanceOfSelf();
             if (!input.isAddressZero()) input.transfer(address(burnRouter), amount);
             uint256 reported = burnRouter.swapToBurnToken{value: input.isAddressZero() ? amount : 0}(
-                inputCurrency, burnToken, amount, minAmountOut, routeData, address(this)
+                inputCurrency, token, amount, minAmountOut, routeData, address(this)
             );
             burnAmount = output.balanceOfSelf() - balanceBefore;
             if (burnAmount < minAmountOut) revert InsufficientBurnOutput();
             if (reported != burnAmount) revert BurnRouterOutputMismatch();
         }
 
-        Currency token = Currency.wrap(burnToken);
-        IBurnableERC20 burnable = IBurnableERC20(burnToken);
-        uint256 balanceBeforeBurn = token.balanceOfSelf();
-        uint256 supplyBeforeBurn = burnable.totalSupply();
-        burnable.burn(burnAmount);
-        uint256 balanceAfterBurn = token.balanceOfSelf();
-        uint256 supplyAfterBurn = burnable.totalSupply();
-        if (balanceAfterBurn > balanceBeforeBurn || balanceBeforeBurn - balanceAfterBurn != burnAmount) {
-            revert BurnBalanceMismatch();
-        }
-        if (supplyAfterBurn > supplyBeforeBurn || supplyBeforeBurn - supplyAfterBurn != burnAmount) {
-            revert BurnSupplyMismatch();
-        }
+        // swap → xfer dead (Pons-style circulating burn)
+        Currency sinkToken = Currency.wrap(token);
+        uint256 balBefore = sinkToken.balanceOfSelf();
+        if (balBefore < burnAmount) revert BurnBalanceMismatch();
+        uint256 deadBefore = sinkToken.balanceOf(BURN_SINK);
+        sinkToken.transfer(BURN_SINK, burnAmount);
+        if (balBefore - sinkToken.balanceOfSelf() != burnAmount) revert BurnBalanceMismatch();
+        if (sinkToken.balanceOf(BURN_SINK) - deadBefore != burnAmount) revert BurnSinkMismatch();
         emit ProtocolFeesBurned(inputCurrency, amount, burnAmount);
     }
 

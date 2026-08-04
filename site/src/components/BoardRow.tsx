@@ -1,5 +1,7 @@
+import { useEffect, useState } from "react";
 import type { CurrencyBoard, GameKind, MiniGame } from "../lib/types";
 import { fmtAmount, shortAddr } from "../lib/format";
+import { logoFromCache, resolveLogo } from "../lib/logos";
 import { Countdown } from "./Countdown";
 
 function GameCell({
@@ -31,7 +33,7 @@ function GameCell({
 
       {open ? (
         <span className="gamecell__empty" data-el="gamecell-empty">
-          no record yet — <em data-el="gamecell-empty-em">any size takes the lead</em>
+          open — <em data-el="gamecell-empty-em">any size crowns you</em>
         </span>
       ) : (
         <span className="gamecell__record num" data-el="gamecell-record" key={game.highScore}>
@@ -58,16 +60,59 @@ export function BoardRow({
   board,
   now,
   onPlay,
+  featured = false,
 }: {
   board: CurrencyBoard;
   now: number;
   onPlay: (currency: CurrencyBoard, kind: GameKind) => void;
+  featured?: boolean;
 }) {
+  const [logo, setLogo] = useState<string | null>(() => logoFromCache(board.address));
+
+  useEffect(() => {
+    let cancelled = false;
+    const cached = logoFromCache(board.address);
+    if (cached) {
+      setLogo(cached);
+      return;
+    }
+    resolveLogo(board.address).then((url) => {
+      if (!cancelled) setLogo(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [board.address]);
+
   return (
-    <article className="boardrow" data-component="board-row" data-currency={board.symbol}>
+    <article
+      className={`boardrow${featured ? " boardrow--featured" : ""}`}
+      data-component="board-row"
+      data-currency={board.symbol}
+      data-featured={featured ? "1" : "0"}
+    >
       <header className="boardrow__head" data-el="boardrow-head">
         <h3 className="boardrow__symbol" data-el="boardrow-symbol">
+          {logo ? (
+            <img
+              className="boardrow__logo"
+              data-el="boardrow-logo"
+              src={logo}
+              alt=""
+              width={22}
+              height={22}
+            />
+          ) : (
+            <span className="boardrow__logo boardrow__logo--ph" data-el="boardrow-logo-ph" aria-hidden="true">
+              {board.symbol.slice(0, 1)}
+            </span>
+          )}
           {board.symbol}
+          {featured && (
+            <span className="boardrow__badge" data-el="boardrow-badge">
+              flagship
+            </span>
+          )}
         </h3>
         <span className="boardrow__pools num" data-el="boardrow-pools">
           {board.pools.length} pools · rd {board.swap.round}/{board.donation.round}

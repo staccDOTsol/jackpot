@@ -1,16 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Address } from "viem";
-import { client } from "../lib/chain";
 import { connect, hasWallet } from "../lib/wallet";
 import { launcherReady, launchToken, PAIRS } from "../lib/launch";
+import { uploadTokenLogo } from "../lib/logos";
+import { FeeSplit } from "./FeeSplit";
 
-type Phase = "idle" | "connecting" | "launching" | "done" | "error";
+type Phase = "idle" | "connecting" | "launching" | "uploading" | "done" | "error";
+
+/** Fixed on-chain supply from BillionToken / OneTxLauncher. */
+const TOTAL_SUPPLY = 1_000_000_000;
 
 export function LaunchSheet({ onClose, onLaunched }: { onClose: () => void; onLaunched: () => void }) {
   const [name, setName] = useState("");
   const [symbol, setSymbol] = useState("");
   const [count, setCount] = useState(40);
-  const [perPool] = useState("1000");
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [logoPreview, setLogoPreview] = useState<string | null>(null);
   const [account, setAccount] = useState<Address | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
   const [message, setMessage] = useState<string | null>(null);
@@ -23,10 +28,41 @@ export function LaunchSheet({ onClose, onLaunched }: { onClose: () => void; onLa
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  useEffect(() => {
+    if (!logoFile) {
+      setLogoPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(logoFile);
+    setLogoPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [logoFile]);
+
   const pairs = useMemo(() => PAIRS.slice(0, count), [count]);
-  const totalToken = count * (parseFloat(perPool) || 0);
-  const valid = name.trim().length > 0 && symbol.trim().length > 0 && count > 0 && parseFloat(perPool) > 0;
-  const busy = phase === "connecting" || phase === "launching";
+  /** Split full 1B supply evenly — no founder bag. Integer dust only if supply % count ≠ 0. */
+  const perPoolUnits = useMemo(() => Math.floor(TOTAL_SUPPLY / Math.max(1, count)), [count]);
+  const perPool = String(perPoolUnits);
+  const totalSeeded = perPoolUnits * count;
+  const dustKept = TOTAL_SUPPLY - totalSeeded; // 0 for most counts; tiny remainder only
+  const valid = name.trim().length > 0 && symbol.trim().length > 0 && count > 0 && perPoolUnits > 0;
+  const busy = phase === "connecting" || phase === "launching" || phase === "uploading";
+
+  function onLogoPick(file: File | null) {
+    if (!file) {
+      setLogoFile(null);
+      return;
+    }
+    if (!file.type.startsWith("image/")) {
+      setMessage("logo must be an image (png/jpeg/webp/gif)");
+      return;
+    }
+    if (file.size > 2_000_000) {
+      setMessage("logo must be under 2MB");
+      return;
+    }
+    setMessage(null);
+    setLogoFile(file);
+  }
 
   async function submit() {
     try {
@@ -38,14 +74,34 @@ export function LaunchSheet({ onClose, onLaunched }: { onClose: () => void; onLa
         setAccount(acct);
       }
       setPhase("launching");
-      const tx = await launchToken({
+      const { tx, token } = await launchToken({
         account: acct,
         name: name.trim(),
         symbol: symbol.trim(),
         pairs: pairs.map((p) => p.address),
         perPool,
       });
-      await client.waitForTransactionReceipt({ hash: tx });
+
+      if (logoFile && token) {
+        setPhase("uploading");
+        try {
+          await uploadTokenLogo({
+            file: logoFile,
+            address: token,
+            symbol: symbol.trim(),
+          });
+        } catch (logoErr) {
+          // Launch succeeded — logo is best-effort.
+          console.warn("logo upload failed", logoErr);
+          setMessage(
+            `${tx} · logo skipped: ${logoErr instanceof Error ? logoErr.message.slice(0, 60) : "upload failed"}`,
+          );
+          setPhase("done");
+          onLaunched();
+          return;
+        }
+      }
+
       setPhase("done");
       setMessage(tx);
       onLaunched();
@@ -81,10 +137,14 @@ export function LaunchSheet({ onClose, onLaunched }: { onClose: () => void; onLa
         </header>
 
         <p className="board__rule" data-el="ls-explainer">
-          one transaction: deploys a 1B-supply token and opens a <b data-el="ls-b">single-sided pool against
-          each trending coin</b>, all on the JACKPOT hook. you keep the leftover supply and the 20% creator
-          stream on every pool.
+          one transaction: deploys a 1B-supply token and pools{" "}
+          <b data-el="ls-b">100% of supply</b> single-sided across trending coins on the holdsum hook. no
+          founder bag — you keep the <b data-el="ls-b2">15% of hook fee</b> creator stream on every pool,
+          forever.
         </p>
+        <div className="sheet__feesplit" data-el="ls-feesplit">
+          <FeeSplit variant="compact" title="hook fee on each launched pool" />
+        </div>
 
         <div className="ls-row" data-component="ls-name-symbol">
           <label className="field" data-el="ls-name-field">
@@ -115,6 +175,49 @@ export function LaunchSheet({ onClose, onLaunched }: { onClose: () => void; onLa
           </label>
         </div>
 
+        <label className="field ls-logo" data-component="ls-logo">
+          <span className="field__label" data-el="ls-logo-label">logo (optional)</span>
+          <div className="ls-logo__row" data-el="ls-logo-row">
+            <div
+              className={`ls-logo__preview${logoPreview ? " ls-logo__preview--set" : ""}`}
+              data-el="ls-logo-preview"
+              aria-hidden={!logoPreview}
+            >
+              {logoPreview ? (
+                <img src={logoPreview} alt="" data-el="ls-logo-img" />
+              ) : (
+                <span data-el="ls-logo-ph">?</span>
+              )}
+            </div>
+            <div className="ls-logo__controls" data-el="ls-logo-controls">
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                className="ls-logo__input"
+                data-el="ls-logo-input"
+                data-testid="launch-logo-input"
+                disabled={busy}
+                onChange={(e) => onLogoPick(e.target.files?.[0] ?? null)}
+                aria-label="token logo"
+              />
+              {logoFile && (
+                <button
+                  type="button"
+                  className="ls-logo__clear"
+                  data-el="ls-logo-clear"
+                  disabled={busy}
+                  onClick={() => onLogoPick(null)}
+                >
+                  clear
+                </button>
+              )}
+              <span className="ls-logo__hint" data-el="ls-logo-hint">
+                png/jpeg/webp · max 2MB · stored on Vercel Blob after launch
+              </span>
+            </div>
+          </div>
+        </label>
+
         <label className="field" data-component="ls-count-field">
           <span className="field__label" data-el="ls-count-label">
             pools — top <b className="num" data-el="ls-count-n">{count}</b> trending coins by market cap
@@ -139,21 +242,28 @@ export function LaunchSheet({ onClose, onLaunched }: { onClose: () => void; onLa
         <dl className="quote" data-component="ls-quote">
           <div className="quote__row" data-el="ls-q1">
             <dt data-el="ls-q1k">supply</dt>
-            <dd className="num" data-el="ls-q1v">1,000,000,000 {symbol || "—"}</dd>
+            <dd className="num" data-el="ls-q1v">
+              {TOTAL_SUPPLY.toLocaleString()} {symbol || "—"}
+            </dd>
           </div>
           <div className="quote__row" data-el="ls-q2">
             <dt data-el="ls-q2k">per-pool liquidity</dt>
-            <dd className="num" data-el="ls-q2v">{perPool} {symbol || "—"}</dd>
+            <dd className="num" data-el="ls-q2v">
+              {perPoolUnits.toLocaleString()} {symbol || "—"}
+            </dd>
           </div>
           <div className="quote__row" data-el="ls-q3">
-            <dt data-el="ls-q3k">total seeded / kept</dt>
+            <dt data-el="ls-q3k">pooled</dt>
             <dd className="num" data-el="ls-q3v">
-              {totalToken.toLocaleString()} / {(1_000_000_000 - totalToken).toLocaleString()}
+              {totalSeeded.toLocaleString()} ({((totalSeeded / TOTAL_SUPPLY) * 100).toFixed(4)}%)
+              {dustKept > 0 ? ` · dust ${dustKept}` : " · full mint"}
             </dd>
           </div>
           <div className="quote__row" data-el="ls-q4">
-            <dt data-el="ls-q4k">you get</dt>
-            <dd data-el="ls-q4v">creator (20% of fees) on all {count} pools, forever</dd>
+            <dt data-el="ls-q4k">you keep</dt>
+            <dd data-el="ls-q4v">
+              0 bag — creator 15% of the 1% hook fee on all {count} pools (≈0.15% vol each), forever
+            </dd>
           </div>
         </dl>
 
@@ -188,11 +298,14 @@ export function LaunchSheet({ onClose, onLaunched }: { onClose: () => void; onLa
               ? "CONNECTING…"
               : phase === "launching"
                 ? "CONFIRM IN WALLET…"
-                : `LAUNCH ${symbol ? symbol.toUpperCase() : "TOKEN"} — ${count} POOLS`}
+                : phase === "uploading"
+                  ? "UPLOADING LOGO…"
+                  : `LAUNCH ${symbol ? symbol.toUpperCase() : "TOKEN"} — ${count} POOLS`}
           </button>
         )}
         <p className="sheet__fine" data-el="ls-fine">
-          single-sided pools earn only when traded — this is distribution across every arena, one tx
+          entire supply is single-sided LP across the selected pairs (one tx). if a pair already exists
+          and skips, that slice is refunded to you as dust only.
         </p>
       </div>
     </div>

@@ -5,28 +5,54 @@ export function TopBar({
   streaming,
   onCreatePool,
   onLaunch,
+  onSpray,
+  onHowFees,
 }: {
   status: DataStatus;
   streaming: number;
   onCreatePool: () => void;
   onLaunch: () => void;
+  onSpray: () => void;
+  onHowFees?: () => void;
 }) {
   return (
     <header className="topbar" data-component="top-bar">
       <h1 className="topbar__brand" data-el="brand">
-        JACKPOT<span className="topbar__tld" data-el="brand-tld">.army</span>
+        <span className="topbar__brand-mark" data-el="brand-mark">
+          holdsum
+        </span>
+        <span className="topbar__tld" data-el="brand-tld">
+          .lol
+        </span>
       </h1>
       <div className="topbar__right" data-el="topbar-right">
         <span className="topbar__streaming" data-el="streaming">
           <i className="dot dot--live" data-el="topbar-dot" aria-hidden="true" />
-          <span className="num" data-el="streaming-num">{streaming.toFixed(0)}</span>
-          <span data-el="streaming-label">&nbsp;streams live</span>
+          <span className="num" data-el="streaming-num">
+            {streaming.toFixed(0)}
+          </span>
+          <span data-el="streaming-label">&nbsp;live</span>
         </span>
+        {onHowFees && (
+          <button
+            type="button"
+            className="topbar__fees"
+            data-el="fees-btn"
+            data-testid="open-fees"
+            onClick={onHowFees}
+            title="fee split"
+          >
+            fees
+          </button>
+        )}
+        <button className="topbar__spray" data-el="spray-btn" data-testid="open-spray" onClick={onSpray}>
+          spray
+        </button>
         <button className="topbar__create" data-el="create-pool-btn" onClick={onCreatePool}>
-          + POOL
+          + pool
         </button>
         <button className="topbar__launch" data-el="launch-btn" onClick={onLaunch}>
-          ⚡ LAUNCH
+          launch
         </button>
         <span className={`pill pill--${status}`} data-el="status-pill">
           {status}
