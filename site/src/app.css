@@ -2183,7 +2183,31 @@
 }
 
 /* ---- LaunchPad (pools.trade → Jackpot) ---- */
-.sheet--wide { max-width: min(440px, 100%); }
+.sheet--wide {
+  max-width: min(480px, 100%);
+  width: 100%;
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+.lp-create .ls-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+@media (min-width: 420px) {
+  .lp-create .ls-row {
+    flex-direction: row;
+  }
+  .lp-create .ls-row .field { flex: 1; min-width: 0; }
+}
+.lp-create .field { min-width: 0; }
+.lp-create .amt__input { width: 100%; max-width: 100%; box-sizing: border-box; }
+.board__rule[data-el="lp-explainer"] {
+  font-size: 0.78rem;
+  line-height: 1.4;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
 .lp-tabs { display: flex; gap: 0.4rem; margin: 0.5rem 0 0.75rem; }
 .lp-tab {
   flex: 1; border: 1px solid color-mix(in srgb, var(--fg, #f5f0f2) 18%, transparent);

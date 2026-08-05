@@ -134,6 +134,12 @@ export default function App() {
     }
   }, []);
 
+  const closeLaunch = useCallback(() => setLaunching(false), []);
+  const onLaunchDone = useCallback(() => {
+    setLaunching(false);
+    void refresh();
+  }, [refresh]);
+
   useEffect(() => {
     void refresh();
     const poll = setInterval(() => void refresh(), POLL_MS);
@@ -568,7 +574,9 @@ export default function App() {
         />
       )}
       {creating && <CreatePoolSheet onClose={() => setCreating(false)} onCreated={refresh} />}
-      {launching && <LaunchPad onClose={() => setLaunching(false)} onLaunched={refresh} />}
+      {launching && (
+        <LaunchPad onClose={closeLaunch} onLaunched={onLaunchDone} />
+      )}
       {spraying && (
         <SpraySheet boards={ordered} onClose={() => setSpraying(false)} onDone={refresh} />
       )}

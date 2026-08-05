@@ -66,9 +66,14 @@ export function LaunchPad({ onClose, onLaunched }: { onClose: () => void; onLaun
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
-    refreshList();
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, refreshList]);
+  }, [onClose]);
+
+  // load explore list once on open — NOT on every parent re-render
+  useEffect(() => {
+    void refreshList();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!selected) return;
@@ -182,9 +187,8 @@ export function LaunchPad({ onClose, onLaunched }: { onClose: () => void; onLaun
         </header>
 
         <p className="board__rule" data-el="lp-explainer">
-          <b data-el="lp-b">pools.trade rails</b> (LiquidityLauncher + LBP) → graduate to{" "}
-          <b data-el="lp-b2">Jackpot</b> (hook fee 1%, LP fee 0). Auction currency:{" "}
-          <b data-el="lp-b3">IOU / ROBINHOODS</b>. Ape/dump UI shows <b data-el="lp-b4">ETH</b>.
+          <b data-el="lp-b">Crowd</b> on Uni LBP (IOU/ROBINHOODS) → <b data-el="lp-b2">Jackpot</b> pool.
+          UI shows ETH; rails settle quote. Hook fee 1% · LP fee 0.
         </p>
 
         <div className="lp-tabs" data-component="lp-tabs">

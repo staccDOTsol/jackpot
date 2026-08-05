@@ -115,49 +115,59 @@ export interface LaunchCreateResult {
 }
 
 function encodeTokenData(description: string, website: string, imageUri: string): Hex {
-  // UERC20 metadata: abi.encode(string desc, string website, string image, bytes extra)
-  return encodeAbiParameters(parseAbiParameters("string, string, string, bytes"), [
+  // UERC20Metadata: description, website, image, xProofTweetId
+  return encodeAbiParameters(parseAbiParameters("string, string, string, uint256"), [
     description || "holdsum launch → Jackpot",
     website || "https://holdsum.lol",
     imageUri || "",
-    "0x",
+    0n,
   ]);
 }
 
-/** CCA-style initializer params — structure cloned from live Instant, patched fields. */
+/** CCA AuctionParameters — ContinuousClearingAuctionFactory.abi.decode */
 function encodeInitializerParams(opts: {
   currency: Address;
   tokensRecipient: Address;
+  /** address(1) = MSG_SENDER → LBPStrategy becomes fundsRecipient */
+  fundsRecipient: Address;
   startBlock: bigint;
   endBlock: bigint;
   claimBlock: bigint;
+  /** Min quote raised to graduate (wei of IOU/RH). */
+  requiredCurrencyRaised: bigint;
 }): Hex {
-  // Layout from live Instant dump (offset-based head + packed schedule).
-  // words: offset, currency, tokensRecipient, flag=1, start, end, claim, floor, 0, p9, p10, offsetSched, len, schedule
-  const flag = 1n;
-  const floor = 0x15fd7fe17964955fn;
-  const p9 = 0x89705f4136b4a591cn;
-  const p10 = 0xde0b6b3a763ffffn;
-  const schedule = ("0x" + CCA_SCHEDULE_TAIL) as Hex;
-  const head = encodeAbiParameters(
-    parseAbiParameters(
-      "address currency, address tokensRecipient, uint256 flag, uint64 startBlock, uint64 endBlock, uint64 claimBlock, uint256 floor, uint256 zero, uint256 p9, uint256 p10, bytes schedule",
-    ),
+  // From live Instant on RH (Q96 tick spacing + floor + packed steps)
+  const tickSpacingQ96 = 0x15fd7fe17964955fn;
+  const floorPrice = 0x89705f4136b4a591cn;
+  const auctionStepsData = ("0x" + CCA_SCHEDULE_TAIL) as Hex;
+  return encodeAbiParameters(
+    parseAbiParameters([
+      "address currency",
+      "address tokensRecipient",
+      "address fundsRecipient",
+      "uint64 startBlock",
+      "uint64 endBlock",
+      "uint64 claimBlock",
+      "uint256 tickSpacing",
+      "address validationHook",
+      "uint256 floorPrice",
+      "uint128 requiredCurrencyRaised",
+      "bytes auctionStepsData",
+    ]),
     [
       opts.currency,
       opts.tokensRecipient,
-      flag,
+      opts.fundsRecipient,
       opts.startBlock,
       opts.endBlock,
       opts.claimBlock,
-      floor,
-      0n,
-      p9,
-      p10,
-      schedule,
+      tickSpacingQ96,
+      "0x0000000000000000000000000000000000000000",
+      floorPrice,
+      opts.requiredCurrencyRaised,
+      auctionStepsData,
     ],
   );
-  return head;
 }
 
 function encodeConfigData(opts: {
@@ -191,9 +201,13 @@ function encodeConfigData(opts: {
   const initP = encodeInitializerParams({
     currency: opts.currency,
     tokensRecipient: opts.tokensRecipient,
+    // MSG_SENDER (address(1)) → factory rewrites to LBPStrategy (required fundsRecipient)
+    fundsRecipient: "0x0000000000000000000000000000000000000001",
     startBlock: opts.startBlock,
     endBlock: opts.endBlock,
     claimBlock: opts.claimBlock,
+    // ~1 unit of 18-dec quote (IOU/RH) minimum to graduate — tune later
+    requiredCurrencyRaised: 10n ** 18n,
   });
   return encodeAbiParameters(
     parseAbiParameters([
@@ -220,7 +234,7 @@ export async function predictTokenAddress(
       address: UERC20_FACTORY,
       abi: uercAbi,
       functionName: "getUERC20Address",
-      args: [name, symbol, 18, LIQUIDITY_LAUNCHER, graffiti],
+      args: [name, symbol, 18, LIQUIDITY_LAUNCHER, graffiti], // salt uses factory msg.sender = launcher
     }),
   );
 }
@@ -282,13 +296,25 @@ export async function createPoolsTradeLaunch(a: LaunchCreateArgs): Promise<Launc
     ],
   });
 
-  const { request } = await client.simulateContract({
-    account: a.account,
-    address: LIQUIDITY_LAUNCHER,
-    abi: launcherAbi,
-    functionName: "multicall",
-    args: [[createCall, distCall]],
-  });
+  let request;
+  try {
+    ({ request } = await client.simulateContract({
+      account: a.account,
+      address: LIQUIDITY_LAUNCHER,
+      abi: launcherAbi,
+      functionName: "multicall",
+      args: [[createCall, distCall]],
+    }));
+  } catch (e: unknown) {
+    const err = e as { shortMessage?: string; message?: string; cause?: { reason?: string; data?: { message?: string } } };
+    const reason =
+      err?.cause?.reason ||
+      err?.cause?.data?.message ||
+      err?.shortMessage ||
+      err?.message ||
+      "multicall reverted";
+    throw new Error(String(reason).slice(0, 280));
+  }
   const tx = await wallet.writeContract(request);
   const receipt = await client.waitForTransactionReceipt({ hash: tx });
 
