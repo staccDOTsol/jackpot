@@ -7,6 +7,7 @@ import { BoardRow } from "./components/BoardRow";
 import { PlaySheet } from "./components/PlaySheet";
 import { CreatePoolSheet } from "./components/CreatePoolSheet";
 import { LaunchPad } from "./components/LaunchPad";
+import { LaunchExplore } from "./components/LaunchExplore";
 import { SpraySheet } from "./components/SpraySheet";
 import { Onboarding, needsOnboarding, resetOnboarding } from "./components/Onboarding";
 import { FeeSplit } from "./components/FeeSplit";
@@ -91,12 +92,23 @@ function mintFromHash(): string | null {
   return m ? m[1].toLowerCase() : null;
 }
 
+function launchFromHash(): string | null {
+  const h = window.location.hash.replace(/^#\/?/, "");
+  const m = h.match(/^launch\/(0x[a-fA-F0-9]{40})$/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
 export default function App() {
   const [snap, setSnap] = useState<BoardSnapshot>({ status: "loading", currencies: [], at: 0 });
   const [now, setNow] = useState(() => Date.now());
   const [play, setPlay] = useState<PlayTarget | null>(null);
   const [creating, setCreating] = useState(false);
-  const [launching, setLaunching] = useState(false);
+  const [launchFocus, setLaunchFocus] = useState<string | null>(() =>
+    typeof window !== "undefined" ? launchFromHash() : null,
+  );
+  const [launching, setLaunching] = useState(
+    () => typeof window !== "undefined" && !!launchFromHash(),
+  );
   const [spraying, setSpraying] = useState(false);
   const [showOnboard, setShowOnboard] = useState(() => needsOnboarding());
   /** Bump to remount onboarding from step 0 on each “how” press. */
@@ -134,9 +146,22 @@ export default function App() {
     }
   }, []);
 
-  const closeLaunch = useCallback(() => setLaunching(false), []);
+  const closeLaunch = useCallback(() => {
+    setLaunching(false);
+    setLaunchFocus(null);
+    if (window.location.hash.toLowerCase().startsWith("#/launch/")) {
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }, []);
+  const openLaunchToken = useCallback((token: string) => {
+    const addr = token.toLowerCase();
+    window.location.hash = `launch/${addr}`;
+    setLaunchFocus(addr);
+    setLaunching(true);
+  }, []);
   const onLaunchDone = useCallback(() => {
     setLaunching(false);
+    setLaunchFocus(null);
     void refresh();
   }, [refresh]);
 
@@ -179,7 +204,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onHash = () => setMintFocus(mintFromHash());
+    const onHash = () => {
+      setMintFocus(mintFromHash());
+      const launch = launchFromHash();
+      setLaunchFocus(launch);
+      if (launch) setLaunching(true);
+    };
+    // open launch pad if landed on #/launch/0x…
+    if (launchFromHash()) setLaunching(true);
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -454,6 +486,16 @@ export default function App() {
         )}
       </section>
 
+      <div className="shell__explore" data-component="shell-explore">
+        <LaunchExplore
+          onLaunch={() => {
+            setLaunchFocus(null);
+            setLaunching(true);
+          }}
+          onOpenToken={(token) => openLaunchToken(token)}
+        />
+      </div>
+
       <main className="board" data-component="board" aria-label="live holdsum games">
         {snap.status === "loading" && (
           <div className="board__skeletons" data-component="board-skeletons" aria-hidden="true">
@@ -575,7 +617,12 @@ export default function App() {
       )}
       {creating && <CreatePoolSheet onClose={() => setCreating(false)} onCreated={refresh} />}
       {launching && (
-        <LaunchPad onClose={closeLaunch} onLaunched={onLaunchDone} />
+        <LaunchPad
+          key={launchFocus ?? "create"}
+          onClose={closeLaunch}
+          onLaunched={onLaunchDone}
+          focusToken={launchFocus}
+        />
       )}
       {spraying && (
         <SpraySheet boards={ordered} onClose={() => setSpraying(false)} onDone={refresh} />

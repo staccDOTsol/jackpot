@@ -14,6 +14,14 @@ import {IBurnRouter} from "./interfaces/IBurnRouter.sol";
 import {IInitializerHook} from "./interfaces/IInitializerHook.sol";
 import {PoolCreatorFactory} from "./PoolCreatorFactory.sol";
 
+/// @dev Minimal CCA view surface for `prepareFromInitializer` (no import of full CCA).
+interface IAuctionPrepareView {
+    function token() external view returns (address);
+    function currency() external view returns (address);
+    function tokensRecipient() external view returns (address);
+    function isGraduated() external view returns (bool);
+}
+
 /// @notice Two independent cross-pool games per currency: largest swap and largest v4 donation.
 /// @dev Pools must use a zero LP fee. The hook charges its own fee on the
 ///      unspecified side of each swap and applies the creator/protocol/game waterfall.
@@ -99,6 +107,9 @@ contract JackpotHook is IHooks, IInitializerHook {
     error InvalidInitializer(address caller, address expected);
     error LauncherNotConfigured();
     error OnlyLauncherOrOwner();
+    error NotAuctionTokensRecipient(address caller, address expected);
+    error AuctionNotGraduated();
+    error PoolKeyTokenMismatch();
 
     event PoolCreatorProposed(PoolId indexed poolId, address indexed creator);
     event PoolCreatorRegistered(PoolId indexed poolId, address indexed creator);
@@ -208,11 +219,41 @@ contract JackpotHook is IHooks, IInitializerHook {
 
     /// @notice Pre-register pool creator for Uniswap LBPStrategy / launchpad migration.
     /// @dev Call before `LBPStrategy.migrate` with the exact post-auction PoolKey (fee MUST be 0).
-    ///      Callable by `owner` or `authorizedInitializer` (strategy). Creator is permanent 15% earner.
+    ///      Callable by: owner, authorizedInitializer (LBP), or `creator` themselves (self-register).
+    ///      Prefer `prepareFromInitializer` for CCA launches (binds to auction tokensRecipient).
     function prepareLauncherCreator(PoolKey calldata key, address creator) external {
         if (authorizedInitializer == address(0)) revert LauncherNotConfigured();
-        if (msg.sender != owner && msg.sender != authorizedInitializer) revert OnlyLauncherOrOwner();
+        if (msg.sender != owner && msg.sender != authorizedInitializer && msg.sender != creator) {
+            revert OnlyLauncherOrOwner();
+        }
         _proposeCreator(key, creator);
+    }
+
+    /// @notice CCA self-serve prepare: auction `tokensRecipient` registers as Jackpot creator, then anyone can `LBP.migrate`.
+    /// @dev Prevents grief: only the launch's tokensRecipient (or owner / LBP) can bind creator for this pool key.
+    ///      Verifies PoolKey currencies match initializer token/currency and auction is graduated.
+    function prepareFromInitializer(PoolKey calldata key, address initializer) external {
+        if (authorizedInitializer == address(0)) revert LauncherNotConfigured();
+        if (initializer == address(0)) revert InvalidRecipient();
+
+        address tok = IAuctionPrepareView(initializer).token();
+        address cur = IAuctionPrepareView(initializer).currency();
+        address tokensRecipient = IAuctionPrepareView(initializer).tokensRecipient();
+        if (!IAuctionPrepareView(initializer).isGraduated()) revert AuctionNotGraduated();
+
+        // v4 currency order = address order
+        address c0 = cur < tok ? cur : tok;
+        address c1 = cur < tok ? tok : cur;
+        if (Currency.unwrap(key.currency0) != c0 || Currency.unwrap(key.currency1) != c1) {
+            revert PoolKeyTokenMismatch();
+        }
+
+        if (msg.sender != tokensRecipient && msg.sender != owner && msg.sender != authorizedInitializer) {
+            revert NotAuctionTokensRecipient(msg.sender, tokensRecipient);
+        }
+
+        // Permanent creator fee earner = launch tokensRecipient (the creator wallet we set at distribute).
+        _proposeCreator(key, tokensRecipient);
     }
 
     function _proposeCreator(PoolKey calldata key, address creator) internal {

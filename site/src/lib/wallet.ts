@@ -104,7 +104,7 @@ export async function createPool(p: CreatePoolParams): Promise<`0x${string}`> {
     functionName: "initializePool",
     args: [key, sqrtPriceX96],
   });
-  return writeTx(request as Record<string, unknown>);
+  return writeContractRh(request as Record<string, unknown>);
 }
 
 const liqRouterAbi = parseAbi([
@@ -158,7 +158,7 @@ export async function seedSingleSided(p: SeedParams): Promise<`0x${string}`> {
       "0x",
     ],
   });
-  const tx = await writeTx(request as Record<string, unknown>);
+  const tx = await writeContractRh(request as Record<string, unknown>);
   await client.waitForTransactionReceipt({ hash: tx });
   return tx;
 }
@@ -319,8 +319,11 @@ function isUserReject(e: unknown): boolean {
   return /user rejected|user denied|rejected the request|ACTION_REJECTED|4001/i.test(t);
 }
 
-/** writeContract with RH fee headroom; retries once if base fee moved mid-sign. */
-async function writeTx(
+/**
+ * writeContract with RH fee headroom; retries if base fee moved mid-sign.
+ * Use for every RH write — MM estimates go stale vs block base fee.
+ */
+export async function writeContractRh(
   request: Record<string, unknown> & {
     address?: Address;
     abi?: unknown;
@@ -392,7 +395,7 @@ async function ensureAllowance(account: Address, token: Address, spender: Addres
     args: [account, spender],
   });
   if (current >= amount) return;
-  const tx = await writeTx({
+  const tx = await writeContractRh({
     account,
     address: token,
     abi: erc20Abi,
@@ -430,7 +433,7 @@ export async function playSwap(
     ],
     value: currency === zeroAddress ? amountIn : 0n,
   });
-  const tx = await writeTx(request as Record<string, unknown>);
+  const tx = await writeContractRh(request as Record<string, unknown>);
   await client.waitForTransactionReceipt({ hash: tx });
   return tx;
 }
@@ -454,7 +457,7 @@ export async function playDonate(
     args: [toKey(pool, hooks), isC0 ? amount : 0n, isC0 ? 0n : amount, beneficiary],
     value: currency === zeroAddress ? amount : 0n,
   });
-  const tx = await writeTx(request as Record<string, unknown>);
+  const tx = await writeContractRh(request as Record<string, unknown>);
   await client.waitForTransactionReceipt({ hash: tx });
   return tx;
 }
@@ -584,7 +587,7 @@ export async function playFlash(
         args: [toKey(pool, hooks), boostedSize, beneficiary],
         value: stake,
       });
-      const tx = await writeTx(request as Record<string, unknown>);
+      const tx = await writeContractRh(request as Record<string, unknown>);
       await client.waitForTransactionReceipt({ hash: tx });
       return tx;
     }
@@ -601,7 +604,7 @@ export async function playFlash(
       args: [toKey(pool, hooks), quoteIsCurrency0, boostedSize, toKey(bridge, hooks), beneficiary],
       value: stake,
     });
-    const tx = await writeTx(request as Record<string, unknown>);
+    const tx = await writeContractRh(request as Record<string, unknown>);
     await client.waitForTransactionReceipt({ hash: tx });
     return tx;
   } catch (e) {
@@ -1546,7 +1549,7 @@ export async function batchSprayFlashEqual(
         gas: fitted.gasLimit,
       });
       onProgress?.({ step: "sign", detail: "confirm in wallet…" });
-      const tx = await writeTx({
+      const tx = await writeContractRh({
         address: request.address,
         abi: request.abi,
         functionName: request.functionName,
@@ -1623,7 +1626,7 @@ async function _batchSprayDonate(
     args: [keys, stakes, donateBps, beneficiary],
     value: total,
   });
-  const tx = await writeTx(request as Record<string, unknown>);
+  const tx = await writeContractRh(request as Record<string, unknown>);
   await client.waitForTransactionReceipt({ hash: tx });
   return tx;
 }
@@ -1650,7 +1653,7 @@ export async function batchSprayDump(
       functionName: "sprayDump",
       args: [keys, amounts, beneficiary],
     });
-    const tx = await writeTx(request as Record<string, unknown>);
+    const tx = await writeContractRh(request as Record<string, unknown>);
     await client.waitForTransactionReceipt({ hash: tx });
     return tx;
   } catch (e) {

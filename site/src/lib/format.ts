@@ -11,6 +11,30 @@ export function fmtAmount(n: number): string {
   return n.toPrecision(3);
 }
 
+/** Compact wei→decimal for launchpad (avoids 18-digit ether strings). */
+export function fmtQuote(wei: bigint, maxFrac = 2): string {
+  if (wei === 0n) return "0";
+  const neg = wei < 0n;
+  const v = neg ? -wei : wei;
+  const whole = v / 10n ** 18n;
+  const frac = v % 10n ** 18n;
+  const n = Number(whole) + Number(frac) / 1e18;
+  if (!Number.isFinite(n)) {
+    // overflow Number — fall back to integer ether
+    return `${neg ? "-" : ""}${whole.toString()}`;
+  }
+  const abs = Math.abs(n);
+  let s: string;
+  if (abs >= 1_000_000) s = `${(abs / 1_000_000).toFixed(2)}M`;
+  else if (abs >= 10_000) s = `${(abs / 1_000).toFixed(1)}K`;
+  else if (abs >= 1_000) s = `${(abs / 1_000).toFixed(2)}K`;
+  else if (abs >= 1) s = abs.toFixed(Math.min(maxFrac, 2));
+  else if (abs >= 0.01) s = abs.toFixed(Math.min(maxFrac, 3));
+  else if (abs > 0) s = abs.toPrecision(2);
+  else s = "0";
+  return neg ? `-${s}` : s;
+}
+
 /** Compact USD for fee/stream stats. */
 export function fmtUsd(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "$0";
