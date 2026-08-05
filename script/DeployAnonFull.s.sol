@@ -53,10 +53,11 @@ contract DeployAnonFull is Script {
 
         // 2) Burn router + CREATE2 hook (Foundry salts via CREATE2 proxy; owner/dev = burnOperator)
         V4SingleHopBurnRouter burnRouter = new V4SingleHopBurnRouter(PM, address(sink), deployer);
-        bytes memory args = abi.encode(PM, fee, duration, address(sink), burnRouter, deployer);
+        address authorizedInitializer = vm.envOr("AUTHORIZED_INITIALIZER", address(0x05d552391067389EE44fec3924157ed33F976000));
+        bytes memory args = abi.encode(PM, fee, duration, address(sink), burnRouter, deployer, authorizedInitializer);
         (address expected, bytes32 salt) =
             HookMiner.find(CREATE2_DEPLOYER, FLAGS, type(JackpotHook).creationCode, args);
-        JackpotHook hook = new JackpotHook{salt: salt}(PM, fee, duration, address(sink), burnRouter, deployer);
+        JackpotHook hook = new JackpotHook{salt: salt}(PM, fee, duration, address(sink), burnRouter, deployer, authorizedInitializer);
         require(address(hook) == expected, "hook addr mismatch");
         require(hook.owner() == deployer && hook.dev() == deployer, "owner/dev not deployer");
 

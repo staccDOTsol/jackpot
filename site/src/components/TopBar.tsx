@@ -6,14 +6,15 @@ export function TopBar({
   onCreatePool,
   onLaunch,
   onSpray,
-  onHowFees,
+  onHowItWorks,
 }: {
   status: DataStatus;
   streaming: number;
   onCreatePool: () => void;
   onLaunch: () => void;
   onSpray: () => void;
-  onHowFees?: () => void;
+  /** Re-open full onboarding (eli12) from step 0. */
+  onHowItWorks?: () => void;
 }) {
   return (
     <header className="topbar" data-component="top-bar">
@@ -33,16 +34,16 @@ export function TopBar({
           </span>
           <span data-el="streaming-label">&nbsp;live</span>
         </span>
-        {onHowFees && (
+        {onHowItWorks && (
           <button
             type="button"
             className="topbar__fees"
-            data-el="fees-btn"
-            data-testid="open-fees"
-            onClick={onHowFees}
-            title="fee split"
+            data-el="how-btn"
+            data-testid="open-onboarding"
+            onClick={onHowItWorks}
+            title="how it works — replay onboarding"
           >
-            fees
+            how
           </button>
         )}
         <button className="topbar__spray" data-el="spray-btn" data-testid="open-spray" onClick={onSpray}>

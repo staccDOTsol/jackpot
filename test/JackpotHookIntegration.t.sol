@@ -64,9 +64,9 @@ contract JackpotHookIntegrationTest is Deployers {
         burnToken = new BurnableMockERC20();
         burnRouter = new MockBurnRouter(burnToken);
         burnToken.mint(address(burnRouter), 1e30);
-        bytes memory args = abi.encode(manager, HOOK_FEE, DURATION, burnToken, burnRouter, address(this));
+        bytes memory args = abi.encode(manager, HOOK_FEE, DURATION, burnToken, burnRouter, address(this), address(0));
         (, bytes32 salt) = HookMiner.find(address(this), FLAGS, type(JackpotHook).creationCode, args);
-        hook = new JackpotHook{salt: salt}(manager, HOOK_FEE, DURATION, address(burnToken), burnRouter, address(this));
+        hook = new JackpotHook{salt: salt}(manager, HOOK_FEE, DURATION, address(burnToken), burnRouter, address(this), address(0));
         key = PoolKey(currency0, currency1, 0, 60, IHooks(address(hook)));
         hook.poolCreatorFactory().initializePool(key, SQRT_PRICE_1_1);
         modifyLiquidityRouter.modifyLiquidity(key, LIQUIDITY_PARAMS, ZERO_BYTES);

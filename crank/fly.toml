@@ -6,12 +6,20 @@ primary_region = "iad"
 [build]
 
 [env]
-  INTERVAL_MS = "45000"
-  MAX_ETH_PER_PLAY = "0.00005"
-  MIN_ETH_PER_PLAY = "0.000012"
-  MAX_PLAYS_PER_TICK = "3"
-  PERSONA_COUNT = "5"
+  # Less frequent = less gas. Operator only needs settle/burn every few min, not 45s.
+  INTERVAL_MS = "600000"
+  # CRANKER not ranker: settle + burn only (IOU → 0xdead). Set SKIP_PLAY=0 to farm crowns.
+  SKIP_PLAY = "1"
+  MODE = "operator"
+  MAX_PLAYS_PER_TICK = "0"
+  PERSONA_COUNT = "1"
   LEAD_PAD_SEC = "1080"
+  # Protocol 10% → IOU → 0xdead (hook BURN_SINK). Operator pays gas; product choice.
+  ENABLE_BURN = "1"
+  # skip SKIP_BURN so burns run
+  BURN_MIN_ETH = "0.00005"
+  BURN_MIN_TOKEN = "1000000000000000"
+  MAX_BURNS_PER_TICK = "2"
   # Prefer Fly secret RPC_URL; this is the Alchemy fallback for RH mainnet.
   RPC_URL = "https://robinhood-mainnet.g.alchemy.com/v2/alch_-mFTJApAN8X4XgA_lVN8m"
 

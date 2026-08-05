@@ -2,11 +2,21 @@ import { useState, type ReactNode } from "react";
 import { FeeSplit } from "./FeeSplit";
 
 /** Bump when fee economics copy changes so users re-see the waterfall. */
-const KEY = "holdsum.onboarded.v1";
+export const ONBOARD_KEY = "holdsum.onboarded.v3";
+
+/** Prior keys so repop clears old flags too. */
+const LEGACY_KEYS = [
+  "holdsum.onboarded.v3",
+  "holdsum.onboarded.v2",
+  "holdsum.onboarded.v1",
+  "oursum.onboarded.v3",
+  "oursum.onboarded.v2",
+  "oursum.onboarded.v1",
+];
 
 export function needsOnboarding(): boolean {
   try {
-    return localStorage.getItem(KEY) !== "1";
+    return localStorage.getItem(ONBOARD_KEY) !== "1";
   } catch {
     return true;
   }
@@ -14,7 +24,16 @@ export function needsOnboarding(): boolean {
 
 export function markOnboarded() {
   try {
-    localStorage.setItem(KEY, "1");
+    localStorage.setItem(ONBOARD_KEY, "1");
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Clear flags so next mount shows full onboarding again. */
+export function resetOnboarding() {
+  try {
+    for (const k of LEGACY_KEYS) localStorage.removeItem(k);
   } catch {
     /* ignore */
   }
@@ -30,16 +49,24 @@ type Step = {
 
 const STEPS: Step[] = [
   {
-    badge: "the pot",
+    badge: "eli12",
     title: (
       <>
-        win the <em data-el="ob-em">sum</em>
+        pay to play · <em data-el="ob-em">maybe get paid</em>
       </>
     ),
-    body: "Every mint on the hook runs two live games. Hold the record — take a cut of every fee until someone dethrones you.",
+    body: "Every coin has two high-score games. You spend something now for a shot at the fee stream while you hold the lead. That's the whole loop.",
     cards: [
-      { ico: "⚡", h: "Biggest swap", p: "One trade. Largest size wins the crown." },
-      { ico: "✦", h: "Biggest donate", p: "Feed the pool. Lead the donation game." },
+      {
+        ico: "⚡",
+        h: "Swap game",
+        p: "You lose the fees (and maybe impact) to the pool — flashloan size is free capital; you still only burn the fee. Biggest swap wins the crown.",
+      },
+      {
+        ico: "✦",
+        h: "Donate game",
+        p: "You lose the whole donation to LPs. Biggest gift wins that crown. All-in cost for a shot at the stream.",
+      },
     ],
   },
   {
@@ -49,20 +76,20 @@ const STEPS: Step[] = [
         where the <em data-el="ob-em2">1%</em> goes
       </>
     ),
-    body: "LP fee is zero. The hook skims 1% on every swap. That 1% is split on-chain — five fixed buckets, no sixth.",
+    body: "LP fee is zero. The hook skims 1% on every swap. That 1% is split on-chain — five fixed buckets. Crowns are how players get paid back for a bit.",
     showFeeSplit: true,
   },
   {
     badge: "the stream",
     title: (
       <>
-        earn while you <em data-el="ob-em3">hold</em>
+        hold the lead · <em data-el="ob-em3">collect</em>
       </>
     ),
-    body: "Crowns pay in real time. Creator is permanent for that pool. Protocol 10% sinks via swap → 0xdead. Dev 5% is the immutable deployer.",
+    body: "If you take the crown, you earn a cut of fees in real time until someone beats you or the hour ends. No free lunch — you already paid (fees or full donate) to get here.",
     cards: [
-      { ico: "👑", h: "Crown = cashflow", p: "Incumbents collect every swap until dethroned." },
-      { ico: "⏱", h: "1-hour clock", p: "Beat the record — the timer resets. Sit on the lead." },
+      { ico: "👑", h: "Crown = cashflow", p: "35% of every hook fee streams to the swap leader; 35% to the donate leader." },
+      { ico: "⏱", h: "1-hour clock", p: "Beat the record — timer resets. Sit on the lead and farm." },
     ],
   },
   {
@@ -74,7 +101,7 @@ const STEPS: Step[] = [
     ),
     body: "Snipe a hot game, open a book and claim the 15% creator slice forever, or launch a token into the arena. Robinhood Chain only.",
     cards: [
-      { ico: "▶", h: "Play", p: "Tap any cell — swap, donate, or flash-boost." },
+      { ico: "▶", h: "Play", p: "Swap / flash (lose fees) or donate (lose all) — maybe earn fees back." },
       { ico: "＋", h: "Create + seed", p: "Your wallet becomes permanent pool creator." },
     ],
   },

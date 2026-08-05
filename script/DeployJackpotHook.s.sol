@@ -20,11 +20,13 @@ contract DeployJackpotHook is Script {
         address burnToken = vm.envAddress("BURN_TOKEN");
         IBurnRouter burnRouter = IBurnRouter(vm.envAddress("BURN_ROUTER"));
         address burnOperator = vm.envAddress("BURN_OPERATOR");
-        bytes memory args = abi.encode(manager, fee, duration, burnToken, burnRouter, burnOperator);
+        // RH LBPStrategy v3.1 — required for pools.trade / CCA MigratorParameters.hook
+        address authorizedInitializer = vm.envOr("AUTHORIZED_INITIALIZER", address(0x05d552391067389EE44fec3924157ed33F976000));
+        bytes memory args = abi.encode(manager, fee, duration, burnToken, burnRouter, burnOperator, authorizedInitializer);
         (address expected, bytes32 salt) = HookMiner.find(CREATE2_DEPLOYER, FLAGS, type(JackpotHook).creationCode, args);
 
         vm.startBroadcast();
-        hook = new JackpotHook{salt: salt}(manager, fee, duration, burnToken, burnRouter, burnOperator);
+        hook = new JackpotHook{salt: salt}(manager, fee, duration, burnToken, burnRouter, burnOperator, authorizedInitializer);
         vm.stopBroadcast();
 
         require(address(hook) == expected, "unexpected hook address");

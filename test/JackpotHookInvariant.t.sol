@@ -141,9 +141,9 @@ contract JackpotHookInvariantTest is StdInvariant, Test {
         BurnableMockERC20 b = new BurnableMockERC20();
         (token0, token1) = address(a) < address(b) ? (a, b) : (b, a);
         bytes memory args =
-            abi.encode(manager, uint24(10_000), uint64(1 hours), address(token1), BURN_ROUTER, address(0xA11CE));
+            abi.encode(manager, uint24(10_000), uint64(1 hours), address(token1), BURN_ROUTER, address(0xA11CE), address(0));
         (, bytes32 salt) = HookMiner.find(address(this), FLAGS, type(JackpotHook).creationCode, args);
-        hook = new JackpotHook{salt: salt}(manager, 10_000, 1 hours, address(token1), BURN_ROUTER, address(0xA11CE));
+        hook = new JackpotHook{salt: salt}(manager, 10_000, 1 hours, address(token1), BURN_ROUTER, address(0xA11CE), address(0));
         PoolKey memory key = PoolKey({
             currency0: Currency.wrap(address(token0)),
             currency1: Currency.wrap(address(token1)),

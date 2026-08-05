@@ -8,14 +8,16 @@
  * - Skips when our persona already leads with time left
  * - Keeps stakes small (env-tunable)
  *
- * Operator (same key must be burnOperator = 0x26E8… on mainnet):
+ * Operator (key must be burnOperator = hook deployer / anon on holdsum):
  * - Settles ALL expired swap/donation rounds every tick
- * - Optional burns via burnProtocolFees (ENABLE_BURN=1 only — off while IOU lacks burn())
+ * - Optional protocol sink via burnProtocolFees (swap→IOU→0xdead when ENABLE_BURN=1)
+ *
+ * Crowns/creator/dev: ERC-6909 stream live on trades; no claim(). Settle only for expired rounds.
  *
  * Usage:
  *   PRIVATE_KEY=0x… node smart-players.mjs
  *   PRIVATE_KEY=0x… node smart-players.mjs --once
- *   INTERVAL_MS=45000 MAX_ETH_PER_PLAY=0.00008 node smart-players.mjs
+ *   INTERVAL_MS=45000 MAX_ETH_PER_PLAY=0.00003 node smart-players.mjs
  */
 
 import { readFileSync, existsSync } from "node:fs";
@@ -42,42 +44,53 @@ import { privateKeyToAccount } from "viem/accounts";
 const RPC =
   process.env.RPC_URL ||
   "https://robinhood-mainnet.g.alchemy.com/v2/alch_-mFTJApAN8X4XgA_lVN8m";
-const HOOK = "0x3745B34D2AAE36258758FA3A0021c7eC406E6054";
-const FACTORY = "0xa23499C6e678956B222F032f99B88d80F1BA16F7";
+/** holdsum hook (anon deploy) — RH 4663 */
+const HOOK = "0x49a446E0DC7A4F998ac2CB4E5Ce861cc79e16054";
+const FACTORY = "0xA79B1ca5b0c5ebCCdB83Fe652E75dfB10c0981b9";
 const POOL_MANAGER = "0x8366a39CC670B4001A1121B8F6A443A643e40951";
 const SWAP_ROUTER = "0x1EeFD34222db4d85b660c6C876526337BE293160";
 const DONATE_ROUTER = "0x3658f352D2822c11EAb921A62DFdf4EFf0D94478";
-const FLASH_ROUTER = "0x39718fe6340b8531b955847C4585a42ec8545B1D";
-/** Project token — immutable burnToken on this hook deploy = IOU. */
+const FLASH_ROUTER = "0x3d140ac51367A1dd7fAa2b1c3b552ced2D9D3E58";
+/** Protocol route mint (setBurnToken) = IOU → 0xdead */
 const BURN_TOKEN = "0xf391999FACbEE613D4024191Dd31060540BF0bEd";
-const BURN_ROUTER = "0x59C99099546b535cBbe3350733F10A8DF8C1CF9c";
-const DEPLOY_BLOCK = 27_171_056n;
+const BURN_ROUTER = "0xd79397EAc065dc291c8d146564dA2dEa6A534587";
+const DEPLOY_BLOCK = 27_211_579n;
 
 const SEED_CURRENCIES = [
-  zeroAddress, // native ETH game
-  "0xf391999FACbEE613D4024191Dd31060540BF0bEd", // IOU (protocol ref + primary book)
-  "0xC42cF61C16aaC797b991cf9C1ac8Ae70bA74A286", // ROBINHOODS
+  zeroAddress,
+  "0xf391999FACbEE613D4024191Dd31060540BF0bEd", // IOU
+  "0x020bfC650A365f8BB26819deAAbF3E21291018b4", // CASHCAT
+  "0x45F82AC5d507e988f7406935da8eEfe495a360e0", // BRODIE
 ];
 
-const INTERVAL_MS = Number(process.env.INTERVAL_MS || 40_000);
-const MAX_ETH_PER_PLAY = parseEther(process.env.MAX_ETH_PER_PLAY || "0.00008");
-const MIN_ETH_PER_PLAY = parseEther(process.env.MIN_ETH_PER_PLAY || "0.000012");
-const LEAD_PAD_SEC = Number(process.env.LEAD_PAD_SEC || 18 * 60); // skip re-challenge if we lead >18m
+const INTERVAL_MS = Number(process.env.INTERVAL_MS || 45_000);
+/** Cheap default stakes — keep board alive without dumping gas */
+const MAX_ETH_PER_PLAY = parseEther(process.env.MAX_ETH_PER_PLAY || "0.00003");
+const MIN_ETH_PER_PLAY = parseEther(process.env.MIN_ETH_PER_PLAY || "0.000008");
+const LEAD_PAD_SEC = Number(process.env.LEAD_PAD_SEC || 18 * 60);
 const CHALLENGE_WINDOW_SEC = Number(process.env.CHALLENGE_WINDOW_SEC || 50 * 60);
 const PERSONA_COUNT = Number(process.env.PERSONA_COUNT || 5);
-/** Min protocol inventory (wei) before attempting burn. */
-const BURN_MIN_WEI = parseEther(process.env.BURN_MIN_ETH || "0.00005");
-/** Min ERC-20 protocol inventory (raw units) — default ~1e15 (0.001 of 18-dec). */
-const BURN_MIN_TOKEN = BigInt(process.env.BURN_MIN_TOKEN || "1000000000000000");
-/** Max burn attempts per tick (settle is unlimited). */
-const MAX_BURNS_PER_TICK = Number(process.env.MAX_BURNS_PER_TICK || 3);
+/** Tiny protocol accruals still worth sinking (ETH ~3e14 on hook today). */
+const BURN_MIN_WEI = parseEther(process.env.BURN_MIN_ETH || "0.0000001");
+const BURN_MIN_TOKEN = BigInt(process.env.BURN_MIN_TOKEN || "1000000000000");
+const MAX_BURNS_PER_TICK = Number(process.env.MAX_BURNS_PER_TICK || 4);
 const SKIP_OPERATOR = process.env.SKIP_OPERATOR === "1" || process.env.SKIP_OPERATOR === "true";
-/** Burn path reverts until burnToken implements burn(uint256). Off by default. */
-const ENABLE_BURN = process.env.ENABLE_BURN === "1" || process.env.ENABLE_BURN === "true";
+/** Protocol sink (IOU→dead). On by default for holdsum; set ENABLE_BURN=0 to skip. */
+const ENABLE_BURN = process.env.ENABLE_BURN !== "0" && process.env.ENABLE_BURN !== "false";
 const SKIP_BURN =
   !ENABLE_BURN ||
   process.env.SKIP_BURN === "1" ||
   process.env.SKIP_BURN === "true";
+/**
+ * Ranker (play) is optional. Operator duties (settle + burn) always run first.
+ * SKIP_PLAY=1 or MODE=operator → cranker only (no crown farming).
+ * Default: play on (legacy). Fly sets SKIP_PLAY=1.
+ */
+const SKIP_PLAY =
+  process.env.SKIP_PLAY === "1" ||
+  process.env.SKIP_PLAY === "true" ||
+  process.env.MODE === "operator" ||
+  process.env.MODE === "crank";
 const ONCE = process.argv.includes("--once");
 const DRY = process.argv.includes("--dry");
 
@@ -200,81 +213,121 @@ function log(...a) {
 // ─── discovery ────────────────────────────────────────────────────────
 
 /**
- * @typedef {{ currency0: `0x${string}`, currency1: `0x${string}`, fee: number, tickSpacing: number, poolId: `0x${string}` }} Pool
+ * @typedef {{ currency0: `0x${string}`, currency1: `0x${string}`, fee: number, tickSpacing: number, poolId: `0x${string}`, hooks: `0x${string}` }} Pool
  */
 
 /** @type {Map<string, Pool[]>} */
 const poolsByCurrency = new Map();
+/** Pools that pair a fee currency with burnToken (IOU) — only these are burn-routable. */
+/** @type {Map<string, Pool>} */
+const burnRouteByInput = new Map();
 /** @type {Set<string>} */
 const currencies = new Set(SEED_CURRENCIES.map((c) => c.toLowerCase()));
 
+function rememberPool(pool) {
+  for (const c of [pool.currency0, pool.currency1]) {
+    const k = c.toLowerCase();
+    currencies.add(k);
+    if (!poolsByCurrency.has(k)) poolsByCurrency.set(k, []);
+    const arr = poolsByCurrency.get(k);
+    if (!arr.some((p) => p.poolId === pool.poolId && p.poolId !== "0x")) {
+      if (!arr.some((p) => p.currency0 === pool.currency0 && p.currency1 === pool.currency1 && p.hooks === pool.hooks)) {
+        arr.push(pool);
+      }
+    }
+  }
+  // index burn routes: input ≠ IOU, other side is IOU
+  const jp = BURN_TOKEN.toLowerCase();
+  const c0 = pool.currency0.toLowerCase();
+  const c1 = pool.currency1.toLowerCase();
+  if (c0 === jp && c1 !== jp) {
+    // prefer no-hook (avoids BurnRouterOutputMismatch from 1% hook fee on burn swap)
+    const prev = burnRouteByInput.get(c1);
+    if (!prev || (prev.hooks !== zeroAddress && pool.hooks === zeroAddress)) {
+      burnRouteByInput.set(c1, pool);
+    }
+  } else if (c1 === jp && c0 !== jp) {
+    const prev = burnRouteByInput.get(c0);
+    if (!prev || (prev.hooks !== zeroAddress && pool.hooks === zeroAddress)) {
+      burnRouteByInput.set(c0, pool);
+    }
+  }
+}
+
 async function discover() {
   const latest = await publicClient.getBlockNumber();
-  // chunk getLogs — RH can be heavy; last ~400k blocks + known seeds
-  const from = latest > 400_000n ? latest - 400_000n : DEPLOY_BLOCK;
+  // full range from hook deploy — need burn routes (incl. no-hook ETH/IOU)
+  const from = DEPLOY_BLOCK;
   try {
-    const logs = await publicClient.getLogs({
+    // jackpot play pools
+    const hookLogs = await publicClient.getLogs({
       address: POOL_MANAGER,
       event: initializeEvent,
       args: { hooks: HOOK },
       fromBlock: from,
       toBlock: latest,
     });
-    for (const l of logs) {
+    for (const l of hookLogs) {
       const c0 = /** @type {`0x${string}`} */ (l.args.currency0);
       const c1 = /** @type {`0x${string}`} */ (l.args.currency1);
       if (l.args.fee !== 0) continue;
-      const pool = {
+      rememberPool({
         currency0: c0,
         currency1: c1,
         fee: 0,
         tickSpacing: Number(l.args.tickSpacing ?? 60),
         poolId: /** @type {`0x${string}`} */ (l.args.id),
-      };
-      for (const c of [c0, c1]) {
-        const k = c.toLowerCase();
-        currencies.add(k);
-        if (!poolsByCurrency.has(k)) poolsByCurrency.set(k, []);
-        const arr = poolsByCurrency.get(k);
-        if (!arr.some((p) => p.poolId === pool.poolId)) arr.push(pool);
+        hooks: /** @type {`0x${string}`} */ (l.args.hooks),
+      });
+    }
+  } catch (e) {
+    log("discover hook pools failed", e?.shortMessage || e?.message || e);
+  }
+
+  // burn-route pools: any init involving burnToken (IOU), including hooks=0
+  try {
+    const iou = /** @type {`0x${string}`} */ (BURN_TOKEN);
+    // currency1 = IOU (ETH/IOU, token/IOU with IOU as c1)
+    for (const args of [{ currency1: iou }, { currency0: iou }]) {
+      try {
+        const logs = await publicClient.getLogs({
+          address: POOL_MANAGER,
+          event: initializeEvent,
+          args,
+          fromBlock: from,
+          toBlock: latest,
+        });
+        for (const l of logs) {
+          if (l.args.fee !== 0) continue;
+          rememberPool({
+            currency0: /** @type {`0x${string}`} */ (l.args.currency0),
+            currency1: /** @type {`0x${string}`} */ (l.args.currency1),
+            fee: 0,
+            tickSpacing: Number(l.args.tickSpacing ?? 60),
+            poolId: /** @type {`0x${string}`} */ (l.args.id),
+            hooks: /** @type {`0x${string}`} */ (l.args.hooks ?? zeroAddress),
+          });
+        }
+      } catch {
+        /* chunk/filter may fail on some RPCs */
       }
     }
   } catch (e) {
-    log("discover logs failed (using seed only)", e?.shortMessage || e?.message || e);
+    log("discover burn routes failed", e?.shortMessage || e?.message || e);
   }
 
-  // hardcode ETH pairs for known mints if logs miss
-  const knownEthPairs = [
-    ["0x0000000000000000000000000000000000000000", "0xf391999FACbEE613D4024191Dd31060540BF0bEd"],
-    ["0x0000000000000000000000000000000000000000", "0xC42cF61C16aaC797b991cf9C1ac8Ae70bA74A286"],
-    ["0x0000000000000000000000000000000000000000", "0x7211e60E1496B6b35df0C1F00327cB153862Cafe"],
-    ["0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73", "0xf391999FACbEE613D4024191Dd31060540BF0bEd"],
-    ["0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73", "0xC42cF61C16aaC797b991cf9C1ac8Ae70bA74A286"],
-    ["0xC42cF61C16aaC797b991cf9C1ac8Ae70bA74A286", "0xf391999FACbEE613D4024191Dd31060540BF0bEd"],
-    ["0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", "0xf391999FACbEE613D4024191Dd31060540BF0bEd"],
-    ["0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", "0xC42cF61C16aaC797b991cf9C1ac8Ae70bA74A286"],
-  ];
-  for (const [a, b] of knownEthPairs) {
-    const c0 = a.toLowerCase() < b.toLowerCase() ? a : b;
-    const c1 = a.toLowerCase() < b.toLowerCase() ? b : a;
-    const pool = {
-      currency0: /** @type {`0x${string}`} */ (c0),
-      currency1: /** @type {`0x${string}`} */ (c1),
-      fee: 0,
-      tickSpacing: 60,
-      poolId: "0x",
-    };
-    for (const c of [c0, c1]) {
-      currencies.add(c.toLowerCase());
-      if (!poolsByCurrency.has(c.toLowerCase())) poolsByCurrency.set(c.toLowerCase(), []);
-      const arr = poolsByCurrency.get(c.toLowerCase());
-      if (!arr.some((p) => p.currency0 === pool.currency0 && p.currency1 === pool.currency1)) {
-        arr.push(pool);
-      }
-    }
-  }
-
-  log("currencies", currencies.size, "pool-links", [...poolsByCurrency.values()].reduce((n, a) => n + a.length, 0));
+  log(
+    "currencies",
+    currencies.size,
+    "pool-links",
+    [...poolsByCurrency.values()].reduce((n, a) => n + a.length, 0),
+    "burn-routes",
+    burnRouteByInput.size,
+    [...burnRouteByInput.entries()]
+      .slice(0, 6)
+      .map(([k, p]) => `${k.slice(0, 8)}→IOU hooks=${p.hooks.slice(0, 8)}`)
+      .join(" ")
+  );
 }
 
 function poolsFor(currency) {
@@ -302,44 +355,38 @@ function toKey(pool) {
   return {
     currency0: pool.currency0,
     currency1: pool.currency1,
-    fee: 0,
+    fee: pool.fee ?? 0,
     tickSpacing: pool.tickSpacing || 60,
-    hooks: HOOK,
+    // burn routes may use hooks=0; play pools use HOOK
+    hooks: pool.hooks && pool.hooks !== "0x" ? pool.hooks : HOOK,
   };
 }
 
-/** Pool where `input` trades against JACKPOT burn token (for buy-and-burn hop). */
+/**
+ * Pool where `input` trades against burnToken (IOU).
+ * **Only real initialized pools** — never fabricate keys (that was PoolNotInitialized spam).
+ * Prefer hooks=0 (no jackpot fee on the burn hop → avoids BurnRouterOutputMismatch).
+ */
 function jackpotRoutePool(inputCurrency) {
   const input = inputCurrency.toLowerCase();
   const jp = BURN_TOKEN.toLowerCase();
   if (input === jp) return null;
+  const routed = burnRouteByInput.get(input);
+  if (routed) return routed;
+  // fallback: scan pools for this input that touch IOU
   const list = poolsFor(inputCurrency);
-  const hit = list.find((p) => {
+  const hits = list.filter((p) => {
     const a = p.currency0.toLowerCase();
     const b = p.currency1.toLowerCase();
     return (a === input && b === jp) || (b === input && a === jp);
   });
-  if (hit) return hit;
-  // Construct canonical ETH/JACKPOT key if input is native
-  if (input === zeroAddress) {
-    return {
-      currency0: zeroAddress,
-      currency1: /** @type {`0x${string}`} */ (BURN_TOKEN),
-      fee: 0,
-      tickSpacing: 60,
-      poolId: "0x",
-    };
-  }
-  // Sorted pair JACKPOT / token
-  const c0 = input < jp ? inputCurrency : BURN_TOKEN;
-  const c1 = input < jp ? BURN_TOKEN : inputCurrency;
-  return {
-    currency0: /** @type {`0x${string}`} */ (c0),
-    currency1: /** @type {`0x${string}`} */ (c1),
-    fee: 0,
-    tickSpacing: 60,
-    poolId: "0x",
-  };
+  if (hits.length === 0) return null;
+  hits.sort((a, b) => {
+    const a0 = a.hooks === zeroAddress || a.hooks?.toLowerCase?.() === zeroAddress ? 0 : 1;
+    const b0 = b.hooks === zeroAddress || b.hooks?.toLowerCase?.() === zeroAddress ? 0 : 1;
+    return a0 - b0;
+  });
+  return hits[0];
 }
 
 /**
@@ -375,9 +422,10 @@ function encodeBurnRoute(pool, inputCurrency) {
         key: {
           currency0: key.currency0,
           currency1: key.currency1,
-          fee: 0,
+          fee: key.fee ?? 0,
           tickSpacing: key.tickSpacing,
-          hooks: HOOK,
+          // must match the real pool (hooks=0 burn book, not always jackpot HOOK)
+          hooks: key.hooks ?? HOOK,
         },
         sqrtPriceLimitX96,
       },
@@ -771,39 +819,38 @@ async function protocolFeeBal(currency) {
 }
 
 /**
- * Burn one currency's protocol inventory.
- * - JACKPOT: direct burn (no route)
- * - else: single-hop via V4SingleHopBurnRouter Route encoding
+ * Burn one currency's protocol inventory → IOU → 0xdead.
+ * - IOU inventory: direct transfer to dead (no route)
+ * - else: single-hop via V4SingleHopBurnRouter on a **real** input/IOU pool
+ *   (prefer hooks=0 so hook 1% doesn't break BurnRouterOutputMismatch)
  */
 async function execBurn(inputCurrency) {
   const available = await protocolFeeBal(inputCurrency);
   const isNative = inputCurrency.toLowerCase() === zeroAddress;
-  const isJackpot = inputCurrency.toLowerCase() === BURN_TOKEN.toLowerCase();
-  const minKeep = isNative || isJackpot ? BURN_MIN_WEI : BURN_MIN_TOKEN;
+  const isIou = inputCurrency.toLowerCase() === BURN_TOKEN.toLowerCase();
+  const minKeep = isNative || isIou ? BURN_MIN_WEI : BURN_MIN_TOKEN;
   if (available < minKeep) {
     return { skipped: true, reason: "below min", available };
   }
 
-  // Leave dust so we don't thrash dust burns every tick
   const amount = available;
   let routeData = "0x";
   let minAmountOut = 1n;
 
-  if (isJackpot) {
-    minAmountOut = amount; // burn 1:1 JACKPOT inventory
+  if (isIou) {
+    minAmountOut = amount; // 1:1 sink
   } else {
     const pool = jackpotRoutePool(inputCurrency);
     if (!pool) {
-      return { skipped: true, reason: "no JACKPOT route pool", available };
+      return { skipped: true, reason: "no IOU route pool (skip fabricate)", available };
     }
     routeData = encodeBurnRoute(pool, inputCurrency);
-    // floor min out — thin books; better to burn than stall forever
     minAmountOut = 1n;
   }
 
   const sym = await symbolOf(inputCurrency);
   if (DRY) {
-    log("DRY burn", sym, amount.toString(), isJackpot ? "direct" : "via-route");
+    log("DRY burn", sym, amount.toString(), isIou ? "direct-IOU" : "swap→IOU→dead");
     return { skipped: false, dry: true, amount };
   }
 
@@ -820,7 +867,7 @@ async function execBurn(inputCurrency) {
       sym,
       "in",
       amount.toString(),
-      isJackpot ? "direct-JACKPOT" : "swap→JACKPOT→burn",
+      isIou ? "direct-IOU→dead" : "swap→IOU→dead",
       "tx",
       hash,
       "status",
@@ -844,19 +891,15 @@ async function operatorBurnAll() {
     return 0;
   }
 
-  // Prioritize native ETH + JACKPOT, then other fee currencies we know
+  // Only burn currencies we can actually route: ETH/IOU + any input with real IOU pool + direct IOU
   const order = [
     zeroAddress,
     BURN_TOKEN,
-    ...[...currencies].filter(
-      (c) =>
-        c !== zeroAddress &&
-        c !== BURN_TOKEN.toLowerCase() &&
-        c !== "0x0000000000000000000000000000000000000000"
-    ),
+    ...[...burnRouteByInput.keys()].filter((c) => c !== zeroAddress && c !== BURN_TOKEN.toLowerCase()),
   ];
   const seen = new Set();
   let burns = 0;
+  let skippedNoRoute = 0;
   for (const c of order) {
     if (burns >= MAX_BURNS_PER_TICK) break;
     const currency = /** @type {`0x${string}`} */ (
@@ -875,15 +918,26 @@ async function operatorBurnAll() {
     const min = key === zeroAddress || key === BURN_TOKEN.toLowerCase() ? BURN_MIN_WEI : BURN_MIN_TOKEN;
     if (available < min) continue;
 
+    // skip if no route (except direct IOU)
+    if (key !== BURN_TOKEN.toLowerCase() && !jackpotRoutePool(currency)) {
+      skippedNoRoute++;
+      continue;
+    }
+
     const res = await execBurn(currency);
     if (res && !res.skipped && !res.error) {
       burns++;
       await sleep(1200);
+    } else if (res?.skipped) {
+      if (res.reason?.includes("no IOU")) skippedNoRoute++;
     } else if (res?.error) {
       await sleep(400);
     }
   }
   if (burns) log("operator burns this tick", burns);
+  else if (skippedNoRoute && Math.random() < 0.2) {
+    log("burn: no IOU routes for", skippedNoRoute, "currencies (only ETH/IOU burnable until multi-hop)");
+  }
   return burns;
 }
 
@@ -916,11 +970,17 @@ async function tick(ourPersonas) {
     }
   }
 
-  // 1) Operator duties first (settle everything expired + burn protocol inventory)
+  // 1) Operator duties first (settle expired + burn protocol inventory → IOU → 0xdead)
   try {
     await runOperator(games);
   } catch (e) {
     log("operator pass error", e?.shortMessage || e?.message || e);
+  }
+
+  // 2) Ranker / smart-player (optional — skip on Fly operator mode)
+  if (SKIP_PLAY) {
+    log("tick done plays 0 (SKIP_PLAY / operator mode — cranker only)");
+    return;
   }
 
   // prioritise: settle > open > expiring challenges > rest
@@ -971,7 +1031,14 @@ async function tick(ourPersonas) {
 // ─── main ─────────────────────────────────────────────────────────────
 
 async function main() {
-  log("smart-players+operator crank", "wallet", account.address, ONCE ? "once" : `loop ${INTERVAL_MS}ms`);
+  log(
+    "crank",
+    "wallet",
+    account.address,
+    ONCE ? "once" : `loop ${INTERVAL_MS}ms`,
+    SKIP_PLAY ? "MODE=operator (no ranker)" : "MODE=player+operator",
+    SKIP_BURN ? "burn=off" : "burn=on"
+  );
   if (DRY) log("DRY RUN — no txs");
 
   const ourPersonas = personas(account.address);

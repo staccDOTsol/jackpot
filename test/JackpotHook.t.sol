@@ -12,6 +12,7 @@ import {BalanceDelta, toBalanceDelta} from "@uniswap/v4-core/src/types/BalanceDe
 import {TestERC20} from "@uniswap/v4-core/src/test/TestERC20.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {IBurnRouter} from "../src/interfaces/IBurnRouter.sol";
+import {IInitializerHook} from "../src/interfaces/IInitializerHook.sol";
 import {MockPoolManager} from "./utils/MockPoolManager.sol";
 
 contract JackpotHookTest is Test {
@@ -33,9 +34,9 @@ contract JackpotHookTest is Test {
 
     function setUp() public {
         manager = IPoolManager(address(new MockPoolManager()));
-        bytes memory args = abi.encode(manager, FEE, DURATION, BURN_TOKEN, BURN_ROUTER, address(this));
+        bytes memory args = abi.encode(manager, FEE, DURATION, BURN_TOKEN, BURN_ROUTER, address(this), address(0));
         (address expected, bytes32 salt) = HookMiner.find(address(this), FLAGS, type(JackpotHook).creationCode, args);
-        hook = new JackpotHook{salt: salt}(manager, FEE, DURATION, BURN_TOKEN, BURN_ROUTER, address(this));
+        hook = new JackpotHook{salt: salt}(manager, FEE, DURATION, BURN_TOKEN, BURN_ROUTER, address(this), address(0));
         assertEq(address(hook), expected);
         TestERC20 a = new TestERC20(0);
         TestERC20 b = new TestERC20(0);
@@ -112,18 +113,21 @@ contract JackpotHookTest is Test {
         assertEq(manager.balanceOf(address(this), token1Id), 40);
         assertEq(manager.balanceOf(address(hook), token1Id), 140);
 
-        vm.warp(block.timestamp + 30 minutes);
+        // Late donation so its timer ends after the swap round
+        vm.warp(block.timestamp + DURATION - 1);
         _donate(token0, token1, donor, 0, 100);
 
-        vm.warp(block.timestamp + 30 minutes);
+        // Swap round ends first (deadline was t0+DURATION)
+        vm.warp(block.timestamp + 1);
         hook.settleSwap(address(token1));
         assertEq(hook.swapReceivers(address(token1)), alice);
         assertEq(manager.balanceOf(alice, token1Id), 70);
         assertEq(manager.balanceOf(donor, token1Id), 0);
 
+        // Donation still live (started ~t0+DURATION-1, needs ~t0+2*DURATION-1)
         vm.expectRevert(JackpotHook.RoundActive.selector);
         hook.settleDonation(address(token1));
-        vm.warp(block.timestamp + 30 minutes);
+        vm.warp(block.timestamp + DURATION);
         hook.settleDonation(address(token1));
         assertEq(hook.donationReceivers(address(token1)), donor);
         assertEq(manager.balanceOf(donor, token1Id), 70);
@@ -156,6 +160,14 @@ contract JackpotHookTest is Test {
         vm.expectRevert(JackpotHook.PoolMustHaveZeroLPFee.selector);
         hook.beforeInitialize(address(this), key, 1 << 96);
     }
+
+    function testSupportsInitializerHookInterface() public view {
+        // Uniswap MigratorParams.validateHook checks ERC-165 + authorized()
+        assertTrue(hook.supportsInterface(type(IInitializerHook).interfaceId));
+        assertTrue(hook.supportsInterface(0x01ffc9a7));
+        assertEq(hook.authorized(), address(0)); // factory-only in unit tests
+    }
+
 
     function _swap(TestERC20 a, TestERC20 b, address player, int128 amount0, int128 amount1) internal {
         PoolKey memory key = _key(a, b);

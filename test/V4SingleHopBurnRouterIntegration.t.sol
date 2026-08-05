@@ -45,10 +45,10 @@ contract V4SingleHopBurnRouterIntegrationTest is Deployers {
             projectCurrency < inputMint ? (projectCurrency, inputMint) : (inputMint, projectCurrency);
 
         burnRouter = new V4SingleHopBurnRouter(manager, address(projectToken), address(this));
-        bytes memory args = abi.encode(manager, HOOK_FEE, DURATION, address(projectToken), burnRouter, address(this));
+        bytes memory args = abi.encode(manager, HOOK_FEE, DURATION, address(projectToken), burnRouter, address(this), address(0));
         (, bytes32 salt) = HookMiner.find(address(this), FLAGS, type(JackpotHook).creationCode, args);
         hook =
-            new JackpotHook{salt: salt}(manager, HOOK_FEE, DURATION, address(projectToken), burnRouter, address(this));
+            new JackpotHook{salt: salt}(manager, HOOK_FEE, DURATION, address(projectToken), burnRouter, address(this), address(0));
         burnRouter.bindHook(address(hook));
 
         key = PoolKey(currency0, currency1, 0, 60, IHooks(address(hook)));

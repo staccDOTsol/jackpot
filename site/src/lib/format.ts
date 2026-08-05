@@ -11,6 +11,17 @@ export function fmtAmount(n: number): string {
   return n.toPrecision(3);
 }
 
+/** Compact USD for fee/stream stats. */
+export function fmtUsd(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "$0";
+  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
+  if (n >= 100) return `$${n.toFixed(0)}`;
+  if (n >= 1) return `$${n.toFixed(2)}`;
+  if (n >= 0.01) return `$${n.toFixed(2)}`;
+  return `$${n.toPrecision(2)}`;
+}
+
 export interface CountdownParts {
   label: string;
   /** seconds remaining; negative = expired */

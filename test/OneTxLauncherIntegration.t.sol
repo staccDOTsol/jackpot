@@ -31,11 +31,11 @@ contract OneTxLauncherIntegrationTest is Deployers {
         deployFreshManagerAndRouters();
         BurnableMockERC20 burn = new BurnableMockERC20();
         bytes memory args =
-            abi.encode(manager, uint24(10_000), uint64(3600), burn, IBurnRouter(address(0xB0B)), address(this));
+            abi.encode(manager, uint24(10_000), uint64(3600), burn, IBurnRouter(address(0xB0B)), address(this), address(0));
         (, bytes32 salt) = HookMiner.find(address(this), FLAGS, type(JackpotHook).creationCode, args);
         hook = new JackpotHook{salt: salt}(
             manager, 10_000, 3600, address(burn), IBurnRouter(address(0xB0B)), address(this)
-        );
+        , address(0));
         launcher = new OneTxLauncher(manager, IFactory(address(hook.poolCreatorFactory())), address(hook));
     }
 

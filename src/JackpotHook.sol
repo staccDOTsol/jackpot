@@ -11,13 +11,17 @@ import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {IBurnRouter} from "./interfaces/IBurnRouter.sol";
+import {IInitializerHook} from "./interfaces/IInitializerHook.sol";
 import {PoolCreatorFactory} from "./PoolCreatorFactory.sol";
 
 /// @notice Two independent cross-pool games per currency: largest swap and largest v4 donation.
 /// @dev Pools must use a zero LP fee. The hook charges its own fee on the
 ///      unspecified side of each swap and applies the creator/protocol/game waterfall.
 ///      Protocol share: swap inventory → burnToken (if needed), then transfer to `BURN_SINK` (Pons-style).
-contract JackpotHook is IHooks {
+/// @dev Uniswap Liquidity Launchpad (CCA/LBP): implements `IInitializerHook` so this hook can be set in
+///      `MigratorParameters.poolParameters.hook`. Init is gated to `authorizedInitializer` (LBPStrategy)
+///      and/or `poolCreatorFactory`. Creator must be pre-registered via factory or `prepareLauncherCreator`.
+contract JackpotHook is IHooks, IInitializerHook {
     using BalanceDeltaLibrary for BalanceDelta;
     using CurrencyLibrary for Currency;
     using SafeCast for uint256;
@@ -51,6 +55,10 @@ contract JackpotHook is IHooks {
     /// @notice Immutable deployer — permanent 5% of every hook fee (dev share).
     address public immutable dev;
     PoolCreatorFactory public immutable poolCreatorFactory;
+    /// @notice LBPStrategy (or other launchpad migrator) allowed to initialize pools.
+    /// @dev Must match `IInitializerHook.authorized()` for Uniswap MigratorParams.validateHook.
+    ///      RH LBPStrategy v3.1: 0x05d552391067389EE44fec3924157ed33F976000. Zero = factory-only.
+    address public immutable authorizedInitializer;
     /// @notice Admin for `setBurnToken` / ownership only — cannot touch games, fees, or crowns.
     address public owner;
 
@@ -88,6 +96,9 @@ contract JackpotHook is IHooks {
     error CreditTransferFailed();
     error RoundActive();
     error InvalidOwner();
+    error InvalidInitializer(address caller, address expected);
+    error LauncherNotConfigured();
+    error OnlyLauncherOrOwner();
 
     event PoolCreatorProposed(PoolId indexed poolId, address indexed creator);
     event PoolCreatorRegistered(PoolId indexed poolId, address indexed creator);
@@ -125,7 +136,8 @@ contract JackpotHook is IHooks {
         uint64 roundDuration_,
         address burnToken_,
         IBurnRouter burnRouter_,
-        address burnOperator_
+        address burnOperator_,
+        address authorizedInitializer_
     ) {
         if (address(manager_) == address(0)) revert OnlyPoolManager();
         // A 100% fee can equal abs(type(int128).min), which cannot be returned as a positive int128 hook delta.
@@ -141,12 +153,24 @@ contract JackpotHook is IHooks {
         burnToken = burnToken_;
         burnRouter = burnRouter_;
         burnOperator = burnOperator_;
+        authorizedInitializer = authorizedInitializer_;
         // Use burnOperator (not msg.sender): CREATE2 factory deploys set msg.sender to the proxy.
         dev = burnOperator_;
         owner = burnOperator_;
         poolCreatorFactory = new PoolCreatorFactory(manager_, address(this));
         emit OwnershipTransferred(address(0), burnOperator_);
         emit BurnTokenUpdated(address(0), burnToken_);
+    }
+
+    /// @inheritdoc IInitializerHook
+    function authorized() external view returns (address) {
+        return authorizedInitializer;
+    }
+
+    /// @notice ERC-165 for Uniswap MigratorParams.validateHook (IInitializerHook + IERC165).
+    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
+        // type(IInitializerHook).interfaceId == authorized() selector
+        return interfaceId == type(IInitializerHook).interfaceId || interfaceId == 0x01ffc9a7;
     }
 
     modifier onlyPoolManager() {
@@ -179,6 +203,19 @@ contract JackpotHook is IHooks {
     /// @notice Prepares creator state for an atomic initialization by this hook's immutable factory.
     function preparePoolCreator(PoolKey calldata key, address creator) external {
         if (msg.sender != address(poolCreatorFactory)) revert OnlyCreatorFactory();
+        _proposeCreator(key, creator);
+    }
+
+    /// @notice Pre-register pool creator for Uniswap LBPStrategy / launchpad migration.
+    /// @dev Call before `LBPStrategy.migrate` with the exact post-auction PoolKey (fee MUST be 0).
+    ///      Callable by `owner` or `authorizedInitializer` (strategy). Creator is permanent 15% earner.
+    function prepareLauncherCreator(PoolKey calldata key, address creator) external {
+        if (authorizedInitializer == address(0)) revert LauncherNotConfigured();
+        if (msg.sender != owner && msg.sender != authorizedInitializer) revert OnlyLauncherOrOwner();
+        _proposeCreator(key, creator);
+    }
+
+    function _proposeCreator(PoolKey calldata key, address creator) internal {
         if (address(key.hooks) != address(this)) revert InvalidPoolHook();
         if (key.fee != 0) revert PoolMustHaveZeroLPFee();
         if (creator == address(0)) revert InvalidRecipient();
@@ -190,12 +227,25 @@ contract JackpotHook is IHooks {
         emit PoolCreatorProposed(poolId, creator);
     }
 
-    function beforeInitialize(address, PoolKey calldata key, uint160) external onlyPoolManager returns (bytes4) {
+    /// @notice Gate pool init: factory path OR authorized launchpad strategy (LBPStrategy).
+    /// @dev `sender` is the address that called `PoolManager.initialize` (factory or strategy).
+    function beforeInitialize(address sender, PoolKey calldata key, uint160)
+        external
+        onlyPoolManager
+        returns (bytes4)
+    {
         if (address(key.hooks) != address(this)) revert InvalidPoolHook();
         if (key.fee != 0) revert PoolMustHaveZeroLPFee();
         PoolId poolId = key.toId();
         address creator = pendingPoolCreators[poolId];
         if (creator == address(0)) revert PoolCreatorNotRegistered();
+
+        bool fromFactory = sender == address(poolCreatorFactory);
+        bool fromLauncher = authorizedInitializer != address(0) && sender == authorizedInitializer;
+        if (!fromFactory && !fromLauncher) {
+            revert InvalidInitializer(sender, authorizedInitializer);
+        }
+
         poolCreators[poolId] = creator;
         delete pendingPoolCreators[poolId];
         emit PoolCreatorRegistered(poolId, creator);

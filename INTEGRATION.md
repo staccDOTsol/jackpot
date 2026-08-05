@@ -8,7 +8,7 @@ Network: **Robinhood Chain**, chainId **4663**, RPC `https://rpc.mainnet.chain.r
 |---|---|
 | JackpotHook | `0x83122685A4B0b8AFbe0F6Eff82AaA308e64ca054` |
 | PoolCreatorFactory | `0x78D9FC172b5937b5236519Fc08A544a0552Ed711` |
-| JackpotFlashPlayRouter | `0x39718fe6340b8531b955847C4585a42ec8545B1D` |
+| JackpotFlashPlayRouter | `0x3d140ac51367A1dd7fAa2b1c3b552ced2D9D3E58` (quote→mint→quote + ETH bridge; legacy ETH-only `0x39718fe6…`) |
 | SwapRouter (PoolSwapTest) | `0x1EeFD34222db4d85b660c6C876526337BE293160` |
 | DonateRouter (PoolDonateTest) | `0x3658f352D2822c11EAb921A62DFdf4EFf0D94478` |
 | V4SingleHopBurnRouter | `0x70589a03af838D33ED26e87A14D85Be6DF1a3fD0` |

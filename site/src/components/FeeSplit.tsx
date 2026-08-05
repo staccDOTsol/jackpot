@@ -1,6 +1,13 @@
+import { BURN_TOKEN } from "../lib/chain";
+
 /** Canonical JackpotHook fee waterfall — match on-chain CREATOR/PROTOCOL/DEV + crowns. */
 
 export const HOOK_FEE_PCT = 1; // hookFee 10_000 / 1_000_000
+
+/** Live protocol route mint (setBurnToken) = IOU. */
+export const PROTOCOL_TOKEN_SYMBOL = "IOU";
+export const PROTOCOL_TOKEN_CA = BURN_TOKEN;
+const SHORT_CA = `${PROTOCOL_TOKEN_CA.slice(0, 6)}…${PROTOCOL_TOKEN_CA.slice(-4)}`;
 
 /** 15 creator + 10 protocol + 5 dev = 30 fixed; 35 swap + 35 donate crowns. */
 export const FEE_SLICES = [
@@ -14,10 +21,10 @@ export const FEE_SLICES = [
   },
   {
     id: "protocol",
-    label: "protocol",
+    label: "protocol · IOU",
     ofFee: 10,
     ofSwap: 0.1,
-    who: "accrues on the hook; operator routes it and sends to 0xdead — not a crown, not a player payout",
+    who: "accrues on the hook → swap to IOU → transfer to 0xdead (not a crown, not a team wallet)",
     tone: "burn" as const,
   },
   {
@@ -33,7 +40,7 @@ export const FEE_SLICES = [
     label: "swap crown",
     ofFee: 35,
     ofSwap: 0.35,
-    who: "biggest single swap of that currency (while incumbent) — real-time stream",
+    who: "biggest swap wins — you already paid the fee; this stream is the maybe-get-paid-back part",
     tone: "swap" as const,
   },
   {
@@ -41,12 +48,20 @@ export const FEE_SLICES = [
     label: "donate crown",
     ofFee: 35,
     ofSwap: 0.35,
-    who: "biggest single donation of that currency (while incumbent) — real-time stream",
+    who: "biggest donation wins — you gave it all away; this stream is the maybe-get-paid-back part",
     tone: "donate" as const,
   },
 ] as const;
 
 type Variant = "full" | "compact" | "bar";
+
+async function copyIouCa() {
+  try {
+    await navigator.clipboard.writeText(PROTOCOL_TOKEN_CA);
+  } catch {
+    /* ignore */
+  }
+}
 
 export function FeeSplit({
   variant = "full",
@@ -62,7 +77,7 @@ export function FeeSplit({
           className="feesplit__bar"
           data-el="fs-bar"
           role="img"
-          aria-label="fee split: 15% creator, 10% protocol sink, 5% dev, 35% swap crown, 35% donate crown"
+          aria-label="fee split: 15% creator, 10% protocol IOU, 5% dev, 35% swap crown, 35% donate crown"
         >
           {FEE_SLICES.map((s) => (
             <span
@@ -110,7 +125,7 @@ export function FeeSplit({
         className="feesplit__bar"
         data-el="fs-bar"
         role="img"
-        aria-label="15% creator, 10% protocol sink, 5% dev, 35% swap, 35% donate"
+        aria-label="15% creator, 10% protocol IOU, 5% dev, 35% swap, 35% donate"
       >
         {FEE_SLICES.map((s) => (
           <span
@@ -161,24 +176,42 @@ export function FeeSplit({
         <aside className="feesplit__burncard" data-component="fee-protocol-card" data-el="fs-protocol-card">
           <div className="feesplit__burncard-head" data-el="fs-proto-head">
             <span className="feesplit__burncard-kicker" data-el="fs-proto-kicker">
-              protocol 10% · swap → 0xdead
+              protocol 10% · IOU → 0xdead
             </span>
             <span className="feesplit__burncard-sym num" data-el="fs-proto-badge">
-              sink
+              {PROTOCOL_TOKEN_SYMBOL}
             </span>
           </div>
           <p className="feesplit__burncard-body" data-el="fs-proto-body">
-            This slice is <b data-el="fs-proto-b1">not</b> a crown. It accrues on the hook; the operator routes it and{" "}
-            <em data-el="fs-proto-em">sends to 0xdead</em>. Not a player payout. No majored flagship mint.
+            Not a crown. Accrues on the hook; operator routes into <b data-el="fs-proto-b1">IOU</b> then{" "}
+            <em data-el="fs-proto-em">transfers to 0xdead</em>. Crowns/creator stream as ERC-6909 — no claim().
           </p>
+          <div className="feesplit__burncard-ca" data-el="fs-proto-ca-row" data-component="iou-ca-row">
+            <span className="feesplit__burncard-ca-label" data-el="fs-proto-ca-lab">
+              IOU CA
+            </span>
+            <code className="feesplit__burncard-ca-val num" data-el="fs-proto-ca" title={PROTOCOL_TOKEN_CA}>
+              {variant === "full" ? PROTOCOL_TOKEN_CA : SHORT_CA}
+            </code>
+            <button
+              type="button"
+              className="feesplit__burncard-copy"
+              data-el="fs-proto-copy"
+              data-testid="copy-iou-ca"
+              onClick={() => void copyIouCa()}
+              aria-label="copy IOU contract address"
+            >
+              copy
+            </button>
+          </div>
         </aside>
       )}
 
       {variant === "full" && (
         <p className="feesplit__foot" data-el="fs-foot">
-          <b data-el="fs-foot-b">creator = pool initializer</b>. Dev = immutable deployer. Crowns pay the{" "}
-          <em data-el="fs-foot-em">incumbent</em> until someone posts a bigger single swap/donate. Protocol 10% is
-          routed off the board (→ 0xdead).
+          <b data-el="fs-foot-b">creator = pool initializer</b>. Dev = immutable deployer. Crowns{" "}
+          <em data-el="fs-foot-em">stream live</em> (ERC-6909). Protocol 10% → <b data-el="fs-foot-iou">IOU</b> →
+          0xdead.
         </p>
       )}
     </div>

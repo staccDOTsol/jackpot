@@ -21,6 +21,8 @@ contract DeployJackpotV4System is Script {
         uint64 duration = uint64(vm.envOr("ROUND_DURATION", uint256(1 hours)));
         address burnToken = vm.envAddress("BURN_TOKEN");
         address burnOperator = vm.envAddress("BURN_OPERATOR");
+        // RH LBPStrategy v3.1 — required for pools.trade / CCA MigratorParameters.hook
+        address authorizedInitializer = vm.envOr("AUTHORIZED_INITIALIZER", address(0x05d552391067389EE44fec3924157ed33F976000));
         address deployer = vm.envAddress("DEPLOYER");
         uint256 expectedChainId = vm.envOr("EXPECTED_CHAIN_ID", uint256(4663));
 
@@ -32,9 +34,9 @@ contract DeployJackpotV4System is Script {
 
         vm.startBroadcast(deployer);
         burnRouter = new V4SingleHopBurnRouter(manager, burnToken, deployer);
-        bytes memory args = abi.encode(manager, fee, duration, burnToken, burnRouter, burnOperator);
+        bytes memory args = abi.encode(manager, fee, duration, burnToken, burnRouter, burnOperator, authorizedInitializer);
         (address expected, bytes32 salt) = HookMiner.find(CREATE2_DEPLOYER, FLAGS, type(JackpotHook).creationCode, args);
-        hook = new JackpotHook{salt: salt}(manager, fee, duration, burnToken, burnRouter, burnOperator);
+        hook = new JackpotHook{salt: salt}(manager, fee, duration, burnToken, burnRouter, burnOperator, authorizedInitializer);
         burnRouter.bindHook(address(hook));
         burnRouter.transferOwnership(burnOperator);
         vm.stopBroadcast();

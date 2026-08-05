@@ -1,17 +1,18 @@
 # Jackpot smart-player + operator crank
 
-Two jobs in one process (same `PRIVATE_KEY` must be **burnOperator** on the hook):
+Two jobs in one process. Fly runs **operator-only** (`SKIP_PLAY=1`).
 
-### Player
-- rotating faux-personas (via `hookData`)
-- open / snipe / defend swap + donation boards
-- flash when eth-paired swap is available
-- hold when already leading with time left
-
-### Operator (every tick, first)
+### Operator / cranker (every tick, first) — the real job
 - **settle** every expired swap/donation round
-- **burnProtocolFees** only if `ENABLE_BURN=1` (default **off** — IOU has no `burn()`)
-- settle always runs; play still runs
+- **burnProtocolFees** when `ENABLE_BURN` not `0` (holdsum: swap → **IOU** → **0xdead**)
+- only burns currencies with a **real** input/IOU pool (prefers **hooks=0** burn book so jackpot 1% doesn’t break the burn hop)
+- **no claim()** — ERC-6909 streams to crowns live
+
+### Player / ranker (optional — off on Fly)
+- rotating faux-personas (via `hookData`), open / snipe boards
+- enable with `SKIP_PLAY=0` (needs gas + eth stake)
+
+`PRIVATE_KEY` **must** be on-chain **burnOperator** = `0x2a8196…81Ce` (`~/anonkeydonotshare.key`).
 
 ## Live (Fly.io)
 
@@ -20,8 +21,9 @@ Two jobs in one process (same `PRIVATE_KEY` must be **burnOperator** on the hook
 | **App** | [`jackpot-crank`](https://fly.io/apps/jackpot-crank) |
 | **Region** | `iad` |
 | **Process** | `node smart-players.mjs` (singleton) |
-| **Secret** | `PRIVATE_KEY` (**must** be `burnOperator` `0x26E8…` for burns) |
+| **Secret** | `PRIVATE_KEY` = burnOperator `0x2a8196…` |
 | **RPC** | Alchemy RH (`RPC_URL` secret) |
+| **Mode** | `SKIP_PLAY=1` operator-only |
 
 ```bash
 fly status -a jackpot-crank

@@ -391,24 +391,24 @@ contract JackpotHookAdversarialTest is Test {
     }
 
     function _deployUninitialized(uint24 fee, uint64 duration) internal returns (JackpotHook deployed) {
-        bytes memory args = abi.encode(manager, fee, duration, BURN_TOKEN, BURN_ROUTER, alice);
+        bytes memory args = abi.encode(manager, fee, duration, BURN_TOKEN, BURN_ROUTER, alice, address(0));
         (, bytes32 salt) = HookMiner.find(address(this), FLAGS, type(JackpotHook).creationCode, args);
-        deployed = new JackpotHook{salt: salt}(manager, fee, duration, BURN_TOKEN, BURN_ROUTER, alice);
+        deployed = new JackpotHook{salt: salt}(manager, fee, duration, BURN_TOKEN, BURN_ROUTER, alice, address(0));
     }
 
     function deployRaw(uint24 fee, uint64 duration) external returns (JackpotHook deployed) {
-        bytes memory args = abi.encode(manager, fee, duration, BURN_TOKEN, BURN_ROUTER, address(this));
+        bytes memory args = abi.encode(manager, fee, duration, BURN_TOKEN, BURN_ROUTER, address(this), address(0));
         (, bytes32 salt) = HookMiner.find(address(this), FLAGS, type(JackpotHook).creationCode, args);
-        deployed = new JackpotHook{salt: salt}(manager, fee, duration, BURN_TOKEN, BURN_ROUTER, address(this));
+        deployed = new JackpotHook{salt: salt}(manager, fee, duration, BURN_TOKEN, BURN_ROUTER, address(this), address(0));
     }
 
     function _deployConfigured(uint24 fee, uint64 duration, address burnToken, IBurnRouter router, address operator)
         internal
         returns (JackpotHook deployed)
     {
-        bytes memory args = abi.encode(manager, fee, duration, burnToken, router, operator);
+        bytes memory args = abi.encode(manager, fee, duration, burnToken, router, operator, address(0));
         (, bytes32 salt) = HookMiner.find(address(this), FLAGS, type(JackpotHook).creationCode, args);
-        deployed = new JackpotHook{salt: salt}(manager, fee, duration, burnToken, router, operator);
+        deployed = new JackpotHook{salt: salt}(manager, fee, duration, burnToken, router, operator, address(0));
         deployed.poolCreatorFactory().initializePool(_key(deployed), 1 << 96);
     }
 

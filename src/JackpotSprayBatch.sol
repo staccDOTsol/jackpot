@@ -12,6 +12,15 @@ interface IJackpotFlashPlayRouter {
         external
         payable
         returns (uint256 cost);
+
+    /// @dev quote→mint→quote; if quote ≠ ETH, `bridgeKey` is ETH/quote (swap into quote, out to ETH after).
+    function flashPlayQuoted(
+        PoolKey calldata key,
+        bool quoteIsCurrency0,
+        uint256 boostedSize,
+        PoolKey calldata bridgeKey,
+        bytes calldata hookData
+    ) external payable returns (uint256 cost);
 }
 
 interface IPoolSwapTest {
@@ -44,10 +53,12 @@ interface IERC20Minimal {
 }
 
 /// @title JackpotSprayBatch
-/// @notice One-tx multi-target spray for oursum.lol.
-///         - flash: no token approve — send ETH once, batch flashPlay
-///         - donate: no pre-approve — send ETH once, buy then donate per mint
-///         - dump: ONE max-approve of each token to this contract, then sprayDump pulls
+/// @notice One-tx multi-target spray for holdsum.lol.
+///         Flash flow (liquid ETH in/out):
+///           ETH → (optional) swap into quote via bridge → flash quote→mint→quote → settle ETH
+///         - flash: no token approve — send ETH once, batch flashPlay / flashPlayQuoted
+///         - donate: send ETH once, buy then donate per mint
+///         - dump: ONE max-approve of each token, then sprayDump
 /// @dev Flash router refunds unused stake to this contract; we refund the user at the end.
 contract JackpotSprayBatch {
     using CurrencyLibrary for Currency;
@@ -156,6 +167,72 @@ contract JackpotSprayBatch {
             return;
         }
         try flashRouter.flashPlay{value: stakeAmt}(key, boosted, hookData) {}
+        catch (bytes memory reason) {
+            emit TargetFailed(msg.sender, index, reason);
+        }
+    }
+
+    /// @notice Multi-hop flash: any Jackpot pool. ETH in → (bridge into quote) → flash in/out → ETH out.
+    /// @param keys Target pools (ETH/mint or quote/mint).
+    /// @param quoteIsC0 Whether flash funding side is currency0 of keys[i].
+    /// @param bridges ETH/quote bridges when quote ≠ ETH; ignored (pass key) when quote is ETH.
+    /// @param stakes Max ETH cost per target.
+    /// @param boostedSizes Flash size in *quote* units of each key.
+    function sprayFlashRouted(
+        PoolKey[] calldata keys,
+        bool[] calldata quoteIsC0,
+        PoolKey[] calldata bridges,
+        uint256[] calldata stakes,
+        uint256[] calldata boostedSizes,
+        address beneficiary
+    ) external payable returns (uint256 ethSpent, uint256 ethRefunded) {
+        uint256 n = keys.length;
+        if (n == 0) revert EmptySpray();
+        if (quoteIsC0.length != n || bridges.length != n || stakes.length != n || boostedSizes.length != n) {
+            revert LengthMismatch();
+        }
+
+        uint256 need;
+        for (uint256 i; i < n; i++) {
+            need += stakes[i];
+        }
+        if (msg.value < need) revert InsufficientValue();
+
+        address player = beneficiary == address(0) ? msg.sender : beneficiary;
+        bytes memory hookData = abi.encodePacked(player);
+        uint256 before = address(this).balance - msg.value;
+
+        for (uint256 i; i < n; i++) {
+            _flashOneRouted(keys[i], quoteIsC0[i], bridges[i], stakes[i], boostedSizes[i], hookData, i);
+        }
+
+        (ethSpent, ethRefunded) = _settleEth(msg.sender, msg.value, before);
+        emit SprayFlash(msg.sender, n, ethSpent, ethRefunded);
+    }
+
+    function _flashOneRouted(
+        PoolKey calldata key,
+        bool quoteIsC0,
+        PoolKey calldata bridge,
+        uint256 stakeAmt,
+        uint256 boosted,
+        bytes memory hookData,
+        uint256 index
+    ) internal {
+        if (stakeAmt == 0 || boosted == 0) {
+            emit TargetFailed(msg.sender, index, abi.encodeWithSignature("Error(string)", "BadStake"));
+            return;
+        }
+        // Native ETH quote path (currency0 = ETH, quote is c0)
+        if (key.currency0.isAddressZero() && quoteIsC0) {
+            try flashRouter.flashPlay{value: stakeAmt}(key, boosted, hookData) {}
+            catch (bytes memory reason) {
+                emit TargetFailed(msg.sender, index, reason);
+            }
+            return;
+        }
+        // Multi-hop: ETH → quote (bridge) → flash quote↔mint → pay ETH
+        try flashRouter.flashPlayQuoted{value: stakeAmt}(key, quoteIsC0, boosted, bridge, hookData) {}
         catch (bytes memory reason) {
             emit TargetFailed(msg.sender, index, reason);
         }
