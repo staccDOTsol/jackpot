@@ -2181,3 +2181,34 @@
   border-color: var(--heat-line);
   box-shadow: inset 0 0 28px var(--heat-ghost);
 }
+
+/* ---- LaunchPad (pools.trade → Jackpot) ---- */
+.sheet--wide { max-width: min(440px, 100%); }
+.lp-tabs { display: flex; gap: 0.4rem; margin: 0.5rem 0 0.75rem; }
+.lp-tab {
+  flex: 1; border: 1px solid color-mix(in srgb, var(--fg, #f5f0f2) 18%, transparent);
+  background: transparent; color: inherit; padding: 0.45rem; border-radius: 8px;
+  font: inherit; cursor: pointer; text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.75rem;
+}
+.lp-tab--on { border-color: #3dff9a; color: #3dff9a; }
+.lp-quote-pick, .lp-live__head { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; }
+.lp-chip {
+  border: 1px solid color-mix(in srgb, var(--fg, #f5f0f2) 22%, transparent);
+  background: transparent; color: inherit; padding: 0.35rem 0.6rem; border-radius: 999px;
+  font: inherit; font-size: 0.75rem; cursor: pointer;
+}
+.lp-chip--on { border-color: #ff4d8d; color: #ff4d8d; }
+.lp-meta { font-size: 0.7rem; opacity: 0.75; margin: 0.5rem 0 0.75rem; line-height: 1.45; }
+.lp-meta code { font-size: 0.68rem; }
+.lp-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.35rem; max-height: 40vh; overflow: auto; }
+.lp-list__btn {
+  width: 100%; display: flex; justify-content: space-between; gap: 0.5rem; align-items: center;
+  border: 1px solid color-mix(in srgb, var(--fg, #f5f0f2) 14%, transparent);
+  background: color-mix(in srgb, var(--fg, #f5f0f2) 4%, transparent);
+  color: inherit; padding: 0.55rem 0.65rem; border-radius: 10px; font: inherit; cursor: pointer; text-align: left;
+}
+.lp-list__btn:hover { border-color: #3dff9a; }
+.lp-chart { margin: 0.75rem 0; color: #3dff9a; }
+.lp-chart__line { opacity: 0.95; }
+.lp-trade { margin: 0.5rem 0 0.75rem; }
+.cta--ghost { background: transparent; border: 1px solid color-mix(in srgb, var(--fg) 30%, transparent); margin-bottom: 0.5rem; }

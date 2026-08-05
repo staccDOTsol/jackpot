@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="g" x1="128" y1="64" x2="896" y2="960" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ff4d8d"/>
+      <stop offset="0.55" stop-color="#ff6b4a"/>
+      <stop offset="1" stop-color="#3dff9a"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="512" y1="128" x2="512" y2="704" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="#120810"/>
+  <rect x="16" y="16" width="992" height="992" rx="208" stroke="url(#g)" stroke-width="16" stroke-opacity="0.5"/>
+  <!-- crown -->
+  <path fill="url(#g)" d="M208 656 L262.4 352 L400 518.4 L512 272 L624 518.4 L761.6 352 L816 656 c6.4 35.2 -19.2 64 -54.4 64 H262.4 c-35.2 0 -60.8 -28.8 -54.4 -64 Z"/>
+  <path fill="url(#shine)" d="M208 656 L262.4 352 L400 518.4 L512 272 L624 518.4 L761.6 352 L816 656 c6.4 35.2 -19.2 64 -54.4 64 H262.4 c-35.2 0 -60.8 -28.8 -54.4 -64 Z"/>
+  <!-- band -->
+  <rect x="256" y="752" width="512" height="80" rx="40" fill="url(#g)" opacity="0.95"/>
+</svg>

@@ -6,7 +6,7 @@ import { TopBar } from "./components/TopBar";
 import { BoardRow } from "./components/BoardRow";
 import { PlaySheet } from "./components/PlaySheet";
 import { CreatePoolSheet } from "./components/CreatePoolSheet";
-import { LaunchSheet } from "./components/LaunchSheet";
+import { LaunchPad } from "./components/LaunchPad";
 import { SpraySheet } from "./components/SpraySheet";
 import { Onboarding, needsOnboarding, resetOnboarding } from "./components/Onboarding";
 import { FeeSplit } from "./components/FeeSplit";
@@ -568,7 +568,7 @@ export default function App() {
         />
       )}
       {creating && <CreatePoolSheet onClose={() => setCreating(false)} onCreated={refresh} />}
-      {launching && <LaunchSheet onClose={() => setLaunching(false)} onLaunched={refresh} />}
+      {launching && <LaunchPad onClose={() => setLaunching(false)} onLaunched={refresh} />}
       {spraying && (
         <SpraySheet boards={ordered} onClose={() => setSpraying(false)} onDone={refresh} />
       )}
